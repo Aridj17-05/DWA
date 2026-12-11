@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { BellRing, ExternalLink, FileText, LogOut, Minus, MoonStar, Package, Plus, Search, ShieldAlert, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { deleteBatch, errorKey, restoreBatch, setBatchTotal, signOut, useTables, writeErrorText, type Session } from "@/lib/db/api";
+import { signOut, type Session } from "@/lib/api";
+import { deleteBatch, errorKey, restoreBatch, setBatchTotal, useTables, writeErrorText } from "@/lib/db/api";
 import type { PharmacyRow, PharmacyStockRow } from "@/lib/db/schema";
 import { stockStatus } from "@/lib/db/functions";
 import { dutyShift } from "@/lib/db/views";
@@ -31,9 +32,11 @@ export function StockManager({ session }: { session: Session }) {
   const [picked, setPicked] = useState<string | null>(null);
   const pharmacy = session.pharmacies.find((p) => p.id === picked) ?? session.pharmacies[0];
 
-  const out = () => {
-    signOut();
-    router.push("/login");
+  const out = async () => {
+    // Clears the httpOnly cookie. Leave anyway if the server cannot be reached: the cookie expires by itself.
+    await signOut().catch(() => undefined);
+    router.replace("/login");
+    router.refresh();
   };
 
   if (!pharmacy) {
@@ -139,7 +142,7 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
   const [removed, setRemoved] = useState<PharmacyStockRow | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const verification = db.pharmacist_verifications.filter((v) => v.user_id === session.user.id).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const verification = session.verification;
   const batches = useMemo(() => db.pharmacy_stock.filter((s) => s.pharmacy_id === pharmacy.id), [db, pharmacy.id]);
   const meds = useMemo(() => new Map(db.medicines.map((m) => [m.id, m])), [db]);
   const shift = nowMs === null ? undefined : dutyShift(pharmacy.id, nowMs);

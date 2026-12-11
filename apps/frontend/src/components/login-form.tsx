@@ -4,10 +4,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
-import { DEMO_PASSWORD } from "@/lib/db/seed";
-import { signIn, validEmail } from "@/lib/db/api";
+import { apiErrorKey, signIn } from "@/lib/api";
+import { validEmail } from "@/lib/db/api";
 import { useT } from "@/lib/locale";
 import { AuthField } from "./auth-field";
+
+/** Where to go after signing in: the page the middleware sent us from, or the dashboard. Same-site paths only. */
+function nextPath() {
+  const next = new URLSearchParams(window.location.search).get("next") ?? "";
+  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/dashboard";
+}
 
 export function LoginForm() {
   const { t } = useT();
@@ -29,11 +35,14 @@ export function LoginForm() {
         setPending(true);
         try {
           await signIn(email, password);
-        } catch {
+        } catch (err) {
           setPending(false);
-          return setError(t("login.wrong"));
+          const code = apiErrorKey(err);
+          if (code === "invalid_credentials") return setError(t("login.wrong"));
+          return setError(t(code === "network_error" ? "common.networkError" : "common.genericError"));
         }
-        router.push("/dashboard");
+        router.replace(nextPath());
+        router.refresh();
       }}
       className="surface rounded-card p-6 text-ink sm:p-8"
     >
@@ -61,7 +70,6 @@ export function LoginForm() {
           {t("login.create")}
         </Link>
       </p>
-      <p className="mt-3 text-center text-xs text-muted">{t("login.demo", { email: "garidi@demo.dwa.dz", password: DEMO_PASSWORD })}</p>
     </form>
   );
 }

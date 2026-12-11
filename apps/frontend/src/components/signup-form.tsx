@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Loader2, LocateFixed } from "lucide-react";
-import { errorKey, normalizePhone, signUp, validEmail, validPhone, writeErrorText } from "@/lib/db/api";
-import type { GeoPoint } from "@/lib/db/schema";
+import { apiErrorKey, readImageAsDataUrl, signUp } from "@/lib/api";
+import type { GeoPoint } from "@/lib/api";
+import { normalizePhone, validEmail, validPhone } from "@/lib/db/api";
 import { useT } from "@/lib/locale";
 import { WILAYAS } from "@/lib/wilayas";
 import { AuthField } from "./auth-field";
@@ -57,7 +58,7 @@ export function SignupForm() {
             phone: get("phone") ? normalizePhone(get("phone")) : null,
             password: get("password"),
             license_number: get("license"),
-            license_file_name: licence.name,
+            license_file: await readImageAsDataUrl(licence),
             pharmacy: {
               name: get("pharmacy"),
               wilaya: get("wilaya"),
@@ -70,10 +71,19 @@ export function SignupForm() {
           });
         } catch (err) {
           setPending(false);
-          const code = errorKey(err);
-          return setError(code === "email_taken" ? t("signup.taken") : code === "unique_violation" ? t("signup.licenseTaken") : writeErrorText(t, err));
+          const code = apiErrorKey(err);
+          return setError(
+            code === "email_taken"
+              ? t("signup.taken")
+              : code === "unique_violation"
+                ? t("signup.licenseTaken")
+                : code === "validation_failed"
+                  ? t("signup.invalid")
+                  : t(code === "network_error" ? "common.networkError" : "common.genericError"),
+          );
         }
-        router.push("/dashboard");
+        router.replace("/dashboard");
+        router.refresh();
       }}
       className="surface rounded-card p-6 text-ink sm:p-8"
     >
@@ -166,7 +176,6 @@ export function SignupForm() {
           {t("signup.signIn")}
         </Link>
       </p>
-      <p className="mt-3 text-center text-xs text-muted">{t("signup.demo")}</p>
     </form>
   );
 }
