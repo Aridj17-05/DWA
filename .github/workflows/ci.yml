@@ -1,0 +1,88 @@
+# Checks every pull request and every push to main.
+#
+# apps/frontend and apps/backend are separate npm projects (no workspaces),
+# each with its own package-lock.json, so each job installs only its own app.
+# The backend does not import the root database/ package, so the root
+# lockfile is not installed here.
+#
+# Branch protection: require the checks named "Frontend" and "Backend".
+# Renaming a job below changes its check name and breaks that rule.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only: the jobs only check out code and run local commands.
+permissions:
+  contents: read
+
+# A new push to the same pull request cancels its older run. Runs on main
+# are never cancelled, so every merged commit gets a full result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Node 22+ is required (maplibre's @mapbox/jsonlint-lines-primitives
+      # needs >= 22, Next.js 16 needs >= 20.9). 24 is the current LTS.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+
+      - name: Install dependencies
+        id: install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      # Runs even if lint failed, so one run reports both kinds of errors.
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
