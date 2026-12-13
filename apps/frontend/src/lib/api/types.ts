@@ -9,6 +9,46 @@ export type ISODate = string; // 2026-12-03
 
 export type GeoPoint = { lat: number; lng: number };
 
+/* ---------- stock (pharmacist) ---------- */
+
+/** One row of a pharmacy's stock: StockBatch in apps/backend/src/stock/stock.service.ts. */
+export type StockBatch = {
+  id: string;
+  pharmacy_id: string;
+  medicine_id: string;
+  batch_barcode: string;
+  production_date: ISODate | null;
+  expiry_date: ISODate;
+  total_quantity: number;
+  /** Boxes held by reservations; the total can't go below this. */
+  reserved_quantity: number;
+  /** total_quantity - reserved_quantity */
+  available_quantity: number;
+  low_stock_threshold: number;
+  price_dzd: number | null;
+  stock_status: StockStatus;
+  /** Decided by the server (expiry_date before today). */
+  is_expired: boolean;
+  updated_at: ISODateTime;
+  medicine_name: string;
+  generic_dci_name: string;
+  strength: string | null;
+  dosage_form: string | null;
+  barcode_ean: string | null;
+};
+
+/** A medicine of the national catalogue: CatalogueMedicine in stock.service.ts. */
+export type CatalogueMedicine = {
+  id: string;
+  commercial_name: string;
+  generic_dci_name: string;
+  strength: string | null;
+  dosage_form: string | null;
+  barcode_ean: string | null;
+  is_prescription_only: boolean;
+  chifa_reimbursable: boolean;
+};
+
 /* ---------- search ---------- */
 
 export type StockStatus = "in_stock" | "low_stock" | "out_of_stock";

@@ -1,12 +1,12 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Camera, Minus, Plus, ScanLine, X } from "lucide-react";
-import { setBatchTotal, useTables } from "@/lib/db/api";
-import { medName, strengthText } from "@/lib/format";
+import { Camera, Plus, ScanLine, X } from "lucide-react";
+import { MEDICINE_QUERY_MIN, apiErrorKey, isAuthError, searchCatalogue, type CatalogueMedicine, type StockBatch } from "@/lib/api";
+import { dciText, medLabel, medName, strengthText } from "@/lib/format";
 import { useT } from "@/lib/locale";
-import { AddBatchDialog } from "./add-batch-dialog";
 
 type Detector = { detect: (src: HTMLVideoElement) => Promise<{ rawValue: string }[]> };
 declare global {
@@ -15,27 +15,49 @@ declare global {
   }
 }
 
+type Result =
+  | { kind: "idle" }
+  | { kind: "busy" }
+  | { kind: "added"; batch: StockBatch }
+  | { kind: "pickBatch"; batches: StockBatch[] }
+  | { kind: "pickMedicine"; medicines: CatalogueMedicine[] }
+  | { kind: "unknown" }
+  | { kind: "error"; message: string };
+
 /*
- * Scan a box to update stock: the camera reads the barcode (Chrome and Android
- * have a built-in reader), or the code can be typed. The box's EAN is
- * medicines.barcode_ean; its batches here can then be counted up or down, or a
- * new batch added.
+ * Scan a box (camera, where the browser can read barcodes) or type its code,
+ * then press Enter. In order:
+ *   1. a batch here with exactly this batch number: one more box on it;
+ *   2. otherwise the catalogue: one medicine with exactly this EAN opens
+ *      "Add a batch" with it chosen;
+ *   3. several candidates: the pharmacist picks; none: an error.
+ * Nothing changes without an exact match or an explicit choice.
  */
-export function ScanDialog({ pharmacyId }: { pharmacyId: string }) {
+export function ScanDialog({
+  batches,
+  disabled,
+  onIncrement,
+  onNewBatch,
+}: {
+  /** The stock list as last loaded from the server. */
+  batches: StockBatch[];
+  disabled: boolean;
+  /** Adds one box on the server; resolves with the updated batch, or null if it failed (the stock manager shows why). */
+  onIncrement: (batch: StockBatch) => Promise<StockBatch | null>;
+  onNewBatch: (medicine: CatalogueMedicine) => void;
+}) {
   const { t } = useT();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState("");
+  const [result, setResult] = useState<Result>({ kind: "idle" });
   const [camera, setCamera] = useState<"off" | "on" | "unsupported" | "denied">("off");
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
-
-  const db = useTables();
-  const med = code.trim() ? db.medicines.find((m) => m.barcode_ean === code.trim()) : undefined;
-  const batches = med ? db.pharmacy_stock.filter((s) => s.pharmacy_id === pharmacyId && s.medicine_id === med.id).sort((a, b) => a.expiry_date.localeCompare(b.expiry_date)) : [];
-  const example = db.medicines.find((m) => m.barcode_ean)?.barcode_ean ?? "";
+  const busy = useRef(false);
 
   const stop = () => {
-    stream.current?.getTracks().forEach((t) => t.stop());
+    stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
   };
 
@@ -48,6 +70,55 @@ export function ScanDialog({ pharmacyId }: { pharmacyId: string }) {
       setCamera("denied");
     }
   };
+
+  const increment = async (batch: StockBatch) => {
+    setResult({ kind: "busy" });
+    const updated = await onIncrement(batch);
+    setResult(updated ? { kind: "added", batch: updated } : { kind: "idle" });
+  };
+
+  const newBatch = (medicine: CatalogueMedicine) => {
+    close();
+    onNewBatch(medicine);
+  };
+
+  const lookUp = async (raw: string) => {
+    const value = raw.trim();
+    if (!value || busy.current) return;
+    busy.current = true;
+    try {
+      // 1. One of this pharmacy's batches, by its exact batch number.
+      const own = batches.filter((b) => b.batch_barcode === value);
+      if (own.length === 1) return await increment(own[0]);
+      if (own.length > 1) return setResult({ kind: "pickBatch", batches: own });
+
+      // 2. The national catalogue.
+      if (value.length < MEDICINE_QUERY_MIN) return setResult({ kind: "unknown" });
+      setResult({ kind: "busy" });
+      let found: CatalogueMedicine[];
+      try {
+        found = await searchCatalogue(value, 10);
+      } catch (e) {
+        if (isAuthError(e)) return router.replace("/login");
+        const key = apiErrorKey(e);
+        return setResult({ kind: "error", message: t(key === "network_error" ? "common.networkError" : key === "forbidden" ? "common.forbidden" : "common.genericError") });
+      }
+      const exact = found.filter((m) => m.barcode_ean === value);
+      if (exact.length === 1) return newBatch(exact[0]);
+      if (exact.length > 1) return setResult({ kind: "pickMedicine", medicines: exact });
+      // No exact barcode: names that look alike are only suggestions.
+      if (found.length > 0) return setResult({ kind: "pickMedicine", medicines: found });
+      setResult({ kind: "unknown" });
+    } finally {
+      busy.current = false;
+    }
+  };
+
+  // The camera loop below outlives renders: it calls the latest lookUp, which sees the latest stock list.
+  const lookUpRef = useRef(lookUp);
+  useEffect(() => {
+    lookUpRef.current = lookUp;
+  });
 
   // While the camera is on, look for a barcode a few times a second.
   useEffect(() => {
@@ -62,9 +133,11 @@ export function ScanDialog({ pharmacyId }: { pharmacyId: string }) {
       try {
         const found = await detector.detect(v);
         if (found[0]) {
-          setCode(found[0].rawValue);
+          const value = found[0].rawValue;
           stop();
           setCamera("off");
+          setCode(value);
+          void lookUpRef.current(value);
           return;
         }
       } catch {}
@@ -76,24 +149,22 @@ export function ScanDialog({ pharmacyId }: { pharmacyId: string }) {
     };
   }, [camera]);
 
+  function close() {
+    stop();
+    setCamera("off");
+    setCode("");
+    setResult({ kind: "idle" });
+    setOpen(false);
+  }
+
   return (
-    <Dialog.Root
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        if (!o) {
-          stop();
-          setCamera("off");
-          setCode("");
-        }
-      }}
-    >
-      <Dialog.Trigger className="flex h-10 items-center gap-2 rounded-xl bg-surface px-4 text-sm font-medium ring-1 ring-line hover:ring-ink/30">
+    <Dialog.Root open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
+      <Dialog.Trigger disabled={disabled} className="flex h-10 items-center gap-2 rounded-xl bg-surface px-4 text-sm font-medium ring-1 ring-line hover:ring-ink/30 disabled:opacity-50">
         <ScanLine className="size-4" aria-hidden /> {t("scan.button")}
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="cmd-overlay fixed inset-0 z-50 bg-ink/30 backdrop-blur-[2px]" />
-        <Dialog.Content className="cmd-panel surface fixed top-[10vh] left-1/2 z-50 w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 rounded-card p-6">
+        <Dialog.Content className="cmd-panel surface fixed top-[10vh] left-1/2 z-50 max-h-[85vh] w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 overflow-y-auto rounded-card p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
               <Dialog.Title className="font-display text-xl font-semibold">{t("scan.button")}</Dialog.Title>
@@ -118,63 +189,90 @@ export function ScanDialog({ pharmacyId }: { pharmacyId: string }) {
           {camera === "unsupported" && <p className="mt-2 text-xs text-muted">{t("scan.unsupported")}</p>}
           {camera === "denied" && <p className="mt-2 text-xs text-danger">{t("scan.denied")}</p>}
 
-          <label className="mt-4 block">
-            <span className="text-sm font-medium">{t("scan.code")}</span>
-            <input
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              inputMode="numeric"
-              placeholder={example}
-              dir="ltr"
-              className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none focus:ring-2 focus:ring-green"
-            />
-            <span className="mt-1 block text-xs text-muted">{t("scan.demoCodes", { code: example })}</span>
-          </label>
+          <form
+            className="mt-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void lookUp(code);
+            }}
+          >
+            <label className="block">
+              <span className="text-sm font-medium">{t("scan.code")}</span>
+              <span className="mt-1.5 flex gap-2">
+                <input
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value);
+                    setResult({ kind: "idle" });
+                  }}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  dir="ltr"
+                  className="h-11 min-w-0 flex-1 rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none focus:ring-2 focus:ring-green"
+                />
+                <button type="submit" disabled={!code.trim() || result.kind === "busy"} className="h-11 shrink-0 rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50">
+                  {t("scan.lookup")}
+                </button>
+              </span>
+              <span className="mt-1 block text-xs text-muted">{t("scan.codeHint")}</span>
+            </label>
+          </form>
 
-          {code.trim() && !med && <p className="mt-4 rounded-lg bg-amber-soft px-3 py-2 text-sm text-amber-ink">{t("scan.unknown")}</p>}
-          {med && (
-            <div className="mt-4 rounded-xl bg-green-soft p-4">
-              <p className="font-semibold">
-                {medName(med)} <span className="font-mono text-xs text-muted">{strengthText(med.strength)}</span>
+          <div aria-live="polite" className="mt-4">
+            {result.kind === "busy" && <p className="text-sm text-muted">{t("add.searching")}</p>}
+            {result.kind === "added" && (
+              <p role="status" className="rounded-lg bg-green-soft px-3 py-2 text-sm text-green">
+                {medName({ commercial_name: result.batch.medicine_name })} · {t("scan.added", { batch: result.batch.batch_barcode, n: result.batch.total_quantity })}
               </p>
-              {batches.length === 0 ? (
-                <p className="mt-1 font-mono text-xs text-muted">{t("scan.notListed")}</p>
-              ) : (
-                <ul className="mt-2 space-y-2">
-                  {batches.map((b) => (
-                    <li key={b.id} className="flex items-center gap-2 text-sm">
-                      <span className="min-w-0 flex-1 font-mono text-xs" dir="ltr">
+            )}
+            {result.kind === "unknown" && <p className="rounded-lg bg-amber-soft px-3 py-2 text-sm text-amber-ink">{t("scan.unknown")}</p>}
+            {result.kind === "error" && (
+              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                {result.message}
+              </p>
+            )}
+            {result.kind === "pickBatch" && (
+              <ul className="space-y-2">
+                {result.batches.map((b) => (
+                  <li key={b.id} className="flex items-center gap-2 rounded-xl bg-paper px-3 py-2 text-sm ring-1 ring-line">
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium">
+                        {medName({ commercial_name: b.medicine_name })} <span className="font-mono text-xs text-muted">{strengthText(b.strength)}</span>
+                      </span>
+                      <span className="block font-mono text-xs text-muted" dir="ltr">
                         {b.batch_barcode} · {b.expiry_date}
                       </span>
-                      <span className="font-mono text-xs text-muted">{t("scan.onShelf", { n: b.total_quantity })}</span>
-                      <button
-                        type="button"
-                        disabled={b.total_quantity <= b.reserved_quantity}
-                        onClick={() => void setBatchTotal(b.id, b.total_quantity - 1)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-surface px-2.5 text-xs font-medium ring-1 ring-line disabled:opacity-40"
-                      >
-                        <Minus className="size-3.5" aria-hidden /> {t("scan.sold")}
-                      </button>
-                      <button type="button" onClick={() => void setBatchTotal(b.id, b.total_quantity + 1)} className="inline-flex h-8 items-center gap-1 rounded-lg bg-green px-2.5 text-xs font-medium text-white hover:bg-green-700">
-                        <Plus className="size-3.5" aria-hidden /> {t("scan.received")}
+                    </span>
+                    <button type="button" onClick={() => void increment(b)} className="inline-flex h-8 items-center gap-1 rounded-lg bg-green px-2.5 text-xs font-medium text-white hover:bg-green-700">
+                      <Plus className="size-3.5" aria-hidden /> {t("scan.received")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {result.kind === "pickMedicine" && (
+              <>
+                <p className="text-sm font-medium">{t("scan.pick")}</p>
+                <ul className="mt-2 max-h-60 divide-y divide-line/70 overflow-y-auto rounded-xl ring-1 ring-line">
+                  {result.medicines.map((m) => (
+                    <li key={m.id}>
+                      <button type="button" onClick={() => newBatch(m)} className="block w-full px-3 py-2 text-start hover:bg-paper">
+                        <span className="block text-sm font-medium">{medLabel(m)}</span>
+                        <span className="block text-xs text-muted">
+                          {dciText(m)}
+                          {m.barcode_ean ? (
+                            <span className="ms-1 font-mono" dir="ltr">
+                              · {m.barcode_ean}
+                            </span>
+                          ) : null}
+                        </span>
                       </button>
                     </li>
                   ))}
                 </ul>
-              )}
-              <div className="mt-3">
-                <AddBatchDialog
-                  pharmacyId={pharmacyId}
-                  medicineId={med.id}
-                  trigger={
-                    <button type="button" className="inline-flex h-8 items-center gap-1 rounded-lg bg-surface px-2.5 text-xs font-medium ring-1 ring-line hover:ring-ink/30">
-                      <Plus className="size-3.5" aria-hidden /> {t("scan.newBatch")}
-                    </button>
-                  }
-                />
-              </div>
-            </div>
-          )}
+              </>
+            )}
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
