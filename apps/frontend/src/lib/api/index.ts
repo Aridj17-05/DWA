@@ -9,3 +9,6 @@ export * from "./alerts";
 export * from "./prescriptions";
 export * from "./auth";
 export * from "./stock";
+export * from "./inbox";
+export * from "./shifts";
+export * from "./analytics";

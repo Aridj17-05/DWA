@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BellRing, ExternalLink, FileText, LogOut, Minus, MoonStar, Package, Plus, Search, ShieldAlert, Trash2, TriangleAlert, X } from "lucide-react";
+import { BellRing, ExternalLink, FileText, LogOut, Minus, Package, Plus, Search, ShieldAlert, Trash2, TriangleAlert, X } from "lucide-react";
 import {
   MAX_BOXES,
   apiErrorKey,
@@ -13,11 +13,10 @@ import {
   setBatchTotal,
   signOut,
   type CatalogueMedicine,
+  type OwnedPharmacy,
   type Session,
   type StockBatch,
 } from "@/lib/api";
-import type { PharmacyRow } from "@/lib/db/schema";
-import { dutyShift } from "@/lib/db/views";
 import { agoText, dciText, fmtPrice, medName, minutesSince, strengthText } from "@/lib/format";
 import { useT } from "@/lib/locale";
 import type { MessageKey } from "@/lib/i18n";
@@ -28,8 +27,10 @@ import { StatusBadge } from "../status";
 import { EmptyState, ErrorPanel, Skeleton } from "../states";
 import { AddBatchDialog } from "./add-batch-dialog";
 import { DemandPanel } from "./demand-panel";
+import { DutyShifts } from "./duty-shifts";
 import { PrescriptionsInbox } from "./prescriptions-inbox";
 import { ScanDialog } from "./scan-dialog";
+import { ReferDialog } from "./refer-dialog";
 import { ReservationsInbox } from "./reservations-inbox";
 
 const EXPIRY_WINDOW_DAYS = 90;
@@ -123,7 +124,7 @@ export function StockManager({ session }: { session: Session }) {
   );
 }
 
-function PharmacyPicker({ pharmacies, value, onChange, light = false }: { pharmacies: PharmacyRow[]; value: string; onChange: (id: string) => void; light?: boolean }) {
+function PharmacyPicker({ pharmacies, value, onChange, light = false }: { pharmacies: OwnedPharmacy[]; value: string; onChange: (id: string) => void; light?: boolean }) {
   const { t } = useT();
   const current = pharmacies.find((p) => p.id === value)!;
   if (pharmacies.length < 2) return <p className={`font-semibold ${light ? "text-ink" : ""}`}>{current.name}</p>;
@@ -141,11 +142,10 @@ function PharmacyPicker({ pharmacies, value, onChange, light = false }: { pharma
   );
 }
 
-function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session }) {
+function Board({ pharmacy, session }: { pharmacy: OwnedPharmacy; session: Session }) {
   const { t, intl } = useT();
   const router = useRouter();
   const dateFmt = new Intl.DateTimeFormat(intl, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-  const time = new Intl.DateTimeFormat(intl, { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Algiers" });
   const now = useNow();
   const nowMs = now?.getTime() ?? null;
   const [load, setLoad] = useState<Load>({ status: "loading" });
@@ -162,7 +162,6 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
   const loadSeq = useRef(0);
 
   const verification = session.verification;
-  const shift = nowMs === null ? undefined : dutyShift(pharmacy.id, nowMs);
 
   const fetchStock = useCallback(() => {
     const seq = ++loadSeq.current;
@@ -330,10 +329,7 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
             {t("dash.stock")}
           </h1>
         </div>
-        <span className={`flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium ring-1 ${shift && nowMs !== null && Date.parse(shift.starts_at) <= nowMs ? "bg-night text-neon ring-night" : "bg-surface text-muted ring-line"}`}>
-          <MoonStar className="size-4" aria-hidden />
-          {shift ? t("dash.dutyShift", { from: time.format(Date.parse(shift.starts_at)), to: time.format(Date.parse(shift.ends_at)) }) : t("dash.noDuty")}
-        </span>
+        <DutyShifts pharmacyId={pharmacy.id} />
         <ScanDialog batches={batches} disabled={load.status !== "ready"} onIncrement={(s) => setTotal(s, s.total_quantity + 1)} onNewBatch={(m) => openAdd(m)} />
         <button type="button" onClick={() => openAdd()} className="flex h-10 items-center gap-2 rounded-xl bg-green px-4 text-sm font-medium text-white transition-colors duration-150 hover:bg-green-700">
           <Plus className="size-4" aria-hidden /> {t("dash.add")}
@@ -351,10 +347,10 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
       )}
 
       <div className="grid gap-x-6 xl:grid-cols-2">
-        <ReservationsInbox pharmacyId={pharmacy.id} />
-        <DemandPanel pharmacy={pharmacy} />
+        <ReservationsInbox pharmacyId={pharmacy.id} onStockChanged={reload} />
+        <DemandPanel pharmacy={pharmacy} stock={load.status === "ready" ? load.batches : null} />
       </div>
-      <PrescriptionsInbox pharmacy={pharmacy} pharmacistId={session.user.id} />
+      <PrescriptionsInbox pharmacy={pharmacy} />
 
       {/* Tiles double as filters */}
       <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -499,9 +495,13 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
                           </button>
                         </span>
                       ) : (
-                        <button type="button" onClick={() => setConfirming(s.id)} disabled={rowBusy} aria-label={t("dash.stopListing", { name })} className="grid size-9 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-30">
-                          <Trash2 className="size-4" />
-                        </button>
+                        <span className="inline-flex items-center gap-1.5">
+                          {/* Low or out: send the patient to a colleague who has it. */}
+                          {s.stock_status !== "in_stock" && <ReferDialog from={pharmacy} medicine={{ id: s.medicine_id, commercial_name: s.medicine_name, strength: s.strength }} />}
+                          <button type="button" onClick={() => setConfirming(s.id)} disabled={rowBusy} aria-label={t("dash.stopListing", { name })} className="grid size-9 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-30">
+                            <Trash2 className="size-4" />
+                          </button>
+                        </span>
                       )}
                     </td>
                   </tr>
