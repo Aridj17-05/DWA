@@ -14,6 +14,12 @@ next-env.d.ts
 .env*
 !.env.example
 
+# Playwright output
+/playwright-report/
+/test-results/
+/blob-report/
+/playwright/.cache/
+
 # misc
 .DS_Store
 *.pem
