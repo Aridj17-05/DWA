@@ -387,7 +387,7 @@ const en = {
   // Added with the database-aligned front end
   "add.batch": "Batch number",
   "add.batchError": "Add the batch number printed on the box.",
-  "add.duplicate": "This batch is already listed for this medicine.",
+  "add.duplicate": "This batch already exists. Change its quantity instead.",
   "add.expiredError": "This batch has already expired.",
   "add.price": "Price per box (optional)",
   "add.priceError": "The price must be 0 or more.",
@@ -501,6 +501,26 @@ const en = {
   "nf.title": "Page not found",
   "ph.reviews": "What patients say",
   "res.fewerLeft": "Only {n} left now. Choose fewer boxes.",
+  // Shared states (components/states)
+  "common.loading": "Loading…",
+  "common.offline": "You’re offline. Changes can’t be saved until the connection is back.",
+  "common.offlineLabel": "Connection status",
+  "common.forbidden": "You don’t have access to this pharmacy’s stock.",
+  // Stock on the real API
+  "dash.deleteConfirm": "Delete this batch? This can’t be undone.",
+  "dash.deleteYes": "Delete",
+  "dash.setZero": "Set quantity to 0",
+  "add.searchPh": "Name, active ingredient or barcode…",
+  "add.searchHint": "Type at least 2 characters.",
+  "add.searching": "Searching…",
+  "add.noMatch": "No medicine in the catalogue matches.",
+  "add.pickError": "Choose a medicine from the catalogue.",
+  "add.change": "Change",
+  "add.adding": "Adding…",
+  "scan.lookup": "Look up",
+  "scan.codeHint": "The batch number, or the barcode on the box.",
+  "scan.added": "Batch {batch}: one more box, {n} on the shelf.",
+  "scan.pick": "Several medicines match this code. Choose one:",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -868,7 +888,7 @@ const fr: Dict = {
   // Added with the database-aligned front end
   "add.batch": "Numéro de lot",
   "add.batchError": "Indiquez le numéro de lot imprimé sur la boîte.",
-  "add.duplicate": "Ce lot est déjà enregistré pour ce médicament.",
+  "add.duplicate": "Ce lot existe déjà. Modifiez plutôt sa quantité.",
   "add.expiredError": "Ce lot est déjà périmé.",
   "add.price": "Prix par boîte (facultatif)",
   "add.priceError": "Le prix doit être positif ou nul.",
@@ -982,6 +1002,24 @@ const fr: Dict = {
   "nf.title": "Page introuvable",
   "ph.reviews": "Ce qu’en disent les patients",
   "res.fewerLeft": "Il n’en reste que {n}. Choisissez moins de boîtes.",
+  "common.loading": "Chargement…",
+  "common.offline": "Vous êtes hors ligne. Les modifications ne peuvent pas être enregistrées avant le retour de la connexion.",
+  "common.offlineLabel": "État de la connexion",
+  "common.forbidden": "Vous n’avez pas accès au stock de cette pharmacie.",
+  "dash.deleteConfirm": "Supprimer ce lot ? C’est définitif.",
+  "dash.deleteYes": "Supprimer",
+  "dash.setZero": "Mettre la quantité à 0",
+  "add.searchPh": "Nom, principe actif ou code-barres…",
+  "add.searchHint": "Tapez au moins 2 caractères.",
+  "add.searching": "Recherche…",
+  "add.noMatch": "Aucun médicament du catalogue ne correspond.",
+  "add.pickError": "Choisissez un médicament dans le catalogue.",
+  "add.change": "Changer",
+  "add.adding": "Ajout…",
+  "scan.lookup": "Rechercher",
+  "scan.codeHint": "Le numéro de lot, ou le code-barres de la boîte.",
+  "scan.added": "Lot {batch} : une boîte de plus, {n} en rayon.",
+  "scan.pick": "Plusieurs médicaments correspondent à ce code. Choisissez-en un :",
 };
 
 const ar: Dict = {
@@ -1346,7 +1384,7 @@ const ar: Dict = {
   // Added with the database-aligned front end
   "add.batch": "رقم الدفعة",
   "add.batchError": "أدخل رقم الدفعة المطبوع على العلبة.",
-  "add.duplicate": "هذه الدفعة مسجلة بالفعل لهذا الدواء.",
+  "add.duplicate": "هذه الدفعة موجودة بالفعل. عدّل كميتها بدلًا من ذلك.",
   "add.expiredError": "انتهت صلاحية هذه الدفعة بالفعل.",
   "add.price": "سعر العلبة (اختياري)",
   "add.priceError": "يجب أن يكون السعر 0 أو أكثر.",
@@ -1460,6 +1498,24 @@ const ar: Dict = {
   "nf.title": "الصفحة غير موجودة",
   "ph.reviews": "آراء المرضى",
   "res.fewerLeft": "لم يتبقَّ سوى {n}. اختر عددًا أقل من العلب.",
+  "common.loading": "جارٍ التحميل…",
+  "common.offline": "أنت غير متصل بالإنترنت. لا يمكن حفظ التغييرات قبل عودة الاتصال.",
+  "common.offlineLabel": "حالة الاتصال",
+  "common.forbidden": "ليس لديك صلاحية الوصول إلى مخزون هذه الصيدلية.",
+  "dash.deleteConfirm": "حذف هذه الدفعة؟ لا يمكن التراجع عن ذلك.",
+  "dash.deleteYes": "حذف",
+  "dash.setZero": "ضبط الكمية على 0",
+  "add.searchPh": "الاسم أو المادة الفعالة أو الرمز الشريطي…",
+  "add.searchHint": "اكتب حرفين على الأقل.",
+  "add.searching": "جارٍ البحث…",
+  "add.noMatch": "لا يوجد دواء مطابق في الدليل الوطني.",
+  "add.pickError": "اختر دواءً من الدليل الوطني.",
+  "add.change": "تغيير",
+  "add.adding": "جارٍ الإضافة…",
+  "scan.lookup": "بحث",
+  "scan.codeHint": "رقم الدفعة، أو الرمز الشريطي على العلبة.",
+  "scan.added": "الدفعة {batch}: علبة إضافية، {n} على الرف.",
+  "scan.pick": "عدة أدوية تطابق هذا الرمز. اختر واحدًا:",
 };
 
 const DICTS: Record<Locale, Dict> = { en, fr, ar };
