@@ -1,42 +1,142 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
-import { Plus, X } from "lucide-react";
-import { useState } from "react";
-import { addBatch, errorKey, useTables, writeErrorText } from "@/lib/db/api";
-import { medLabel } from "@/lib/format";
+import { useRouter } from "next/navigation";
+import { useEffect, useId, useState } from "react";
+import { Search, X } from "lucide-react";
+import {
+  MAX_BOXES,
+  MEDICINE_QUERY_MAX,
+  MEDICINE_QUERY_MIN,
+  addBatch,
+  apiErrorKey,
+  isApiError,
+  isAuthError,
+  searchCatalogue,
+  type CatalogueMedicine,
+} from "@/lib/api";
+import { dciText, medLabel, strengthText, medName } from "@/lib/format";
 import { useT } from "@/lib/locale";
+import type { MessageKey } from "@/lib/i18n";
+import { ErrorPanel, Skeleton } from "../states";
 
-const field = "mt-1.5 h-11 w-full rounded-xl bg-paper px-3 ring-1 ring-line outline-none focus:ring-2 focus:ring-green";
+const field = "mt-1.5 h-11 w-full rounded-xl bg-paper px-3 ring-1 ring-line outline-none focus:ring-2 focus:ring-green aria-[invalid=true]:ring-2 aria-[invalid=true]:ring-danger";
+
+type FieldName = "medicine_id" | "batch_barcode" | "expiry_date" | "total_quantity" | "production_date" | "price_dzd" | "low_stock_threshold";
+type FieldErrors = Partial<Record<FieldName, string>>;
+
+/** Today in Algeria as YYYY-MM-DD: the same "today" the server checks expiry dates against. */
+const algiersToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Algiers" }).format(new Date());
+
+/**
+ * The server reports form errors as "field: message; field: message"
+ * (errors.ts). Returns the fields it names, with their own message.
+ */
+function invalidFields(message: string): Map<string, string> {
+  const fields = new Map<string, string>();
+  for (const part of message.split("; ")) {
+    const at = part.indexOf(": ");
+    if (at > 0) fields.set(part.slice(0, at), part.slice(at + 2));
+  }
+  return fields;
+}
 
 /*
- * Receive a delivery: one pharmacy_stock row per physical batch. batch_barcode
- * and expiry_date are required by the schema; price and the low-stock
- * threshold are per batch.
+ * Receive a delivery: one pharmacy_stock row per physical batch, added on the
+ * server. The medicine comes from the national catalogue (GET /medicines).
+ * Opened and closed by the stock manager, which renders a fresh one each time.
  */
-export function AddBatchDialog({ pharmacyId, medicineId, trigger }: { pharmacyId: string; medicineId?: string; trigger?: React.ReactNode }) {
+export function AddBatchDialog({
+  pharmacyId,
+  open,
+  onOpenChange,
+  initialMedicine,
+  onCreated,
+}: {
+  pharmacyId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Preselected, for example after scanning a box. */
+  initialMedicine?: CatalogueMedicine;
+  onCreated: () => void;
+}) {
   const { t } = useT();
-  const db = useTables();
-  const [open, setOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const meds = [...db.medicines].sort((a, b) => a.commercial_name.localeCompare(b.commercial_name));
-  const today = new Date().toISOString().slice(0, 10);
+  const router = useRouter();
+  const ids = useId();
+  const [medicine, setMedicine] = useState<CatalogueMedicine | null>(initialMedicine ?? null);
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const today = algiersToday();
+
+  const errorProps = (name: FieldName) =>
+    errors[name] ? { "aria-invalid": true as const, "aria-describedby": `${ids}-${name}-error` } : {};
+  const errorText = (name: FieldName) =>
+    errors[name] ? (
+      <span id={`${ids}-${name}-error`} className="mt-1 block text-xs text-danger">
+        {errors[name]}
+      </span>
+    ) : null;
+
+  const submit = async (form: HTMLFormElement) => {
+    if (pending) return;
+    if (!medicine) {
+      setErrors({ medicine_id: t("add.pickError") });
+      return;
+    }
+    const d = new FormData(form);
+    const text = (name: string) => String(d.get(name) ?? "").trim();
+    // Empty number fields are sent as null and the server explains what's missing.
+    const num = (name: string) => (text(name) === "" ? null : Number(text(name)));
+    const qty = num("qty");
+    const threshold = num("threshold");
+
+    setPending(true);
+    setErrors({});
+    setFormError(null);
+    try {
+      await addBatch(pharmacyId, {
+        medicine_id: medicine.id,
+        batch_barcode: text("batch"),
+        expiry_date: text("expiry"),
+        production_date: text("production") || null,
+        total_quantity: qty as number,
+        price_dzd: num("price"),
+        ...(threshold === null ? {} : { low_stock_threshold: threshold }),
+      });
+    } catch (e) {
+      setPending(false);
+      if (isAuthError(e)) {
+        router.replace("/login");
+        return;
+      }
+      const code = apiErrorKey(e);
+      if (code === "unique_violation") return setErrors({ batch_barcode: t("add.duplicate") });
+      if (code === "not_found") return setErrors({ medicine_id: t("add.pickError") });
+      if (code === "forbidden") return setFormError(t("common.forbidden"));
+      if (code === "validation_failed" && isApiError(e)) {
+        const bad = invalidFields(e.message);
+        const next: FieldErrors = {};
+        const key = (k: MessageKey, vars?: Record<string, number>) => t(k, vars);
+        if (bad.has("medicine_id")) next.medicine_id = key("add.pickError");
+        if (bad.has("batch_barcode")) next.batch_barcode = key("add.batchError");
+        if (bad.has("expiry_date")) next.expiry_date = key(/expired/i.test(bad.get("expiry_date")!) ? "add.expiredError" : "add.expiryError");
+        if (bad.has("production_date")) next.production_date = key("add.productionError");
+        if (bad.has("total_quantity")) next.total_quantity = qty !== null && qty > MAX_BOXES ? key("dash.qtyMax", { n: MAX_BOXES }) : key("add.qtyError");
+        if (bad.has("price_dzd")) next.price_dzd = key("add.priceError");
+        if (bad.has("low_stock_threshold")) next.low_stock_threshold = key("add.thresholdError");
+        if (Object.keys(next).length) return setErrors(next);
+      }
+      return setFormError(t(code === "network_error" ? "common.networkError" : "common.genericError"));
+    }
+    // Only after the server said yes.
+    setPending(false);
+    onCreated();
+    onOpenChange(false);
+  };
 
   return (
-    <Dialog.Root
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        setError(null);
-      }}
-    >
-      {trigger ? (
-        <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
-      ) : (
-        <Dialog.Trigger className="flex h-10 items-center gap-2 rounded-xl bg-green px-4 text-sm font-medium text-white transition-colors duration-150 hover:bg-green-700">
-          <Plus className="size-4" aria-hidden /> {t("dash.add")}
-        </Dialog.Trigger>
-      )}
+    <Dialog.Root open={open} onOpenChange={(o) => !pending && onOpenChange(o)}>
       <Dialog.Portal>
         <Dialog.Overlay className="cmd-overlay fixed inset-0 z-50 bg-ink/30 backdrop-blur-[2px]" />
         <Dialog.Content className="cmd-panel surface fixed top-[6vh] left-1/2 z-50 max-h-[90vh] w-[min(520px,calc(100vw-2rem))] -translate-x-1/2 overflow-y-auto rounded-card p-6">
@@ -52,89 +152,174 @@ export function AddBatchDialog({ pharmacyId, medicineId, trigger }: { pharmacyId
 
           <form
             noValidate
+            aria-busy={pending}
             className="mt-6 grid gap-4 sm:grid-cols-2"
-            onSubmit={async (e) => {
+            onSubmit={(e) => {
               e.preventDefault();
-              const d = new FormData(e.currentTarget);
-              const qty = Number(d.get("qty"));
-              const threshold = Number(d.get("threshold"));
-              const priceRaw = String(d.get("price") ?? "").trim();
-              const price = priceRaw === "" ? null : Number(priceRaw);
-              const expiry = String(d.get("expiry") ?? "");
-              const production = String(d.get("production") ?? "");
-              const batch = String(d.get("batch") ?? "").trim();
-              if (!batch) return setError(t("add.batchError"));
-              if (!Number.isInteger(qty) || qty < 0) return setError(t("add.qtyError"));
-              if (!expiry) return setError(t("add.expiryError"));
-              if (expiry < today) return setError(t("add.expiredError"));
-              if (production && production > expiry) return setError(t("add.productionError"));
-              if (price !== null && !(price >= 0)) return setError(t("add.priceError"));
-              if (!Number.isInteger(threshold) || threshold < 0) return setError(t("add.thresholdError"));
-              try {
-                await addBatch({
-                  pharmacy_id: pharmacyId,
-                  medicine_id: String(d.get("medicine")),
-                  batch_barcode: batch,
-                  production_date: production || null,
-                  expiry_date: expiry,
-                  total_quantity: qty,
-                  price_dzd: price,
-                  low_stock_threshold: threshold,
-                });
-                setOpen(false);
-              } catch (err) {
-                setError(errorKey(err) === "unique_violation" ? t("add.duplicate") : writeErrorText(t, err));
-              }
+              void submit(e.currentTarget);
             }}
           >
-            <label className="block sm:col-span-2">
-              <span className="text-sm font-medium">{t("add.medicine")}</span>
-              <select name="medicine" defaultValue={medicineId} className={field}>
-                {meds.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {medLabel(m)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="sm:col-span-2">
+              <span id={`${ids}-medicine-label`} className="text-sm font-medium">
+                {t("add.medicine")}
+              </span>
+              {medicine ? (
+                <div className="mt-1.5 flex items-center gap-3 rounded-xl bg-green-soft px-3 py-2.5">
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">
+                      {medName(medicine)} <span className="font-mono text-xs text-muted">{strengthText(medicine.strength)}</span>
+                    </span>
+                    <span className="block text-xs text-muted">
+                      {dciText(medicine)}
+                      {medicine.dosage_form ? ` · ${medicine.dosage_form.toLowerCase()}` : ""}
+                    </span>
+                  </span>
+                  <button type="button" onClick={() => setMedicine(null)} className="shrink-0 text-sm font-medium text-green underline underline-offset-4">
+                    {t("add.change")}
+                  </button>
+                </div>
+              ) : (
+                <MedicinePicker labelledBy={`${ids}-medicine-label`} invalid={!!errors.medicine_id} describedBy={errors.medicine_id ? `${ids}-medicine_id-error` : undefined} onPick={(m) => {
+                  setMedicine(m);
+                  setErrors((prev) => ({ ...prev, medicine_id: undefined }));
+                }} />
+              )}
+              {errorText("medicine_id")}
+            </div>
             <label className="block">
               <span className="text-sm font-medium">{t("add.batch")}</span>
-              <input name="batch" dir="ltr" autoComplete="off" className={`${field} font-mono`} />
+              <input name="batch" dir="ltr" autoComplete="off" maxLength={64} className={`${field} font-mono`} {...errorProps("batch_barcode")} />
+              {errorText("batch_barcode")}
             </label>
             <label className="block">
               <span className="text-sm font-medium">{t("add.boxes")}</span>
-              <input name="qty" type="number" min={0} defaultValue={10} inputMode="numeric" className={`${field} font-mono`} />
+              <input name="qty" type="number" min={0} max={MAX_BOXES} defaultValue={10} inputMode="numeric" className={`${field} font-mono`} {...errorProps("total_quantity")} />
+              {errorText("total_quantity")}
             </label>
             <label className="block">
               <span className="text-sm font-medium">{t("add.expiry")}</span>
-              <input name="expiry" type="date" min={today} className={`${field} font-mono text-sm`} />
+              <input name="expiry" type="date" min={today} className={`${field} font-mono text-sm`} {...errorProps("expiry_date")} />
+              {errorText("expiry_date")}
             </label>
             <label className="block">
               <span className="text-sm font-medium">{t("add.production")}</span>
-              <input name="production" type="date" max={today} className={`${field} font-mono text-sm`} />
+              <input name="production" type="date" max={today} className={`${field} font-mono text-sm`} {...errorProps("production_date")} />
+              {errorText("production_date")}
             </label>
             <label className="block">
               <span className="text-sm font-medium">{t("add.price")}</span>
-              <input name="price" type="number" min={0} step="0.01" inputMode="decimal" placeholder="DA" className={`${field} font-mono`} />
+              <input name="price" type="number" min={0} step="0.01" inputMode="decimal" placeholder="DA" className={`${field} font-mono`} {...errorProps("price_dzd")} />
+              {errorText("price_dzd")}
             </label>
             <label className="block">
               <span className="text-sm font-medium">{t("add.threshold")}</span>
-              <input name="threshold" type="number" min={0} defaultValue={5} inputMode="numeric" className={`${field} font-mono`} />
+              <input name="threshold" type="number" min={0} defaultValue={5} inputMode="numeric" className={`${field} font-mono`} {...errorProps("low_stock_threshold")} />
+              {errorText("low_stock_threshold")}
             </label>
-            {error && (
+            {formError && (
               <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger sm:col-span-2">
-                {error}
+                {formError}
               </p>
             )}
             <div className="flex justify-end gap-2 pt-2 sm:col-span-2">
-              <Dialog.Close className="h-10 rounded-xl px-4 text-sm font-medium text-muted hover:text-ink">{t("common.cancel")}</Dialog.Close>
-              <button type="submit" className="h-10 rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700">
-                {t("add.submit")}
+              <Dialog.Close disabled={pending} className="h-10 rounded-xl px-4 text-sm font-medium text-muted hover:text-ink disabled:opacity-50">
+                {t("common.cancel")}
+              </Dialog.Close>
+              <button type="submit" disabled={pending} className="h-10 rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-60">
+                {pending ? t("add.adding") : t("add.submit")}
               </button>
             </div>
           </form>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+type Found = { q: string; items: CatalogueMedicine[] } | { q: string; error: unknown };
+
+/*
+ * Search the national catalogue as the pharmacist types: from 2 characters,
+ * 250 ms after the last key. Each result remembers its query, so an older
+ * answer arriving late is never shown for a newer query.
+ */
+function MedicinePicker({ labelledBy, invalid, describedBy, onPick }: { labelledBy: string; invalid: boolean; describedBy?: string; onPick: (m: CatalogueMedicine) => void }) {
+  const { t } = useT();
+  const router = useRouter();
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<Found | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const term = query.trim().slice(0, MEDICINE_QUERY_MAX);
+  const searchable = term.length >= MEDICINE_QUERY_MIN;
+
+  useEffect(() => {
+    if (!searchable) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      searchCatalogue(term, 10, controller.signal).then(
+        (items) => setFound({ q: term, items }),
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (isAuthError(error)) return router.replace("/login");
+          setFound({ q: term, error });
+        },
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [term, searchable, attempt, router]);
+
+  const current = found && found.q === term ? found : null;
+
+  return (
+    <div className="mt-1.5">
+      <label className="flex h-11 items-center gap-2 rounded-xl bg-paper px-3 ring-1 ring-line focus-within:ring-2 focus-within:ring-green has-[[aria-invalid=true]]:ring-2 has-[[aria-invalid=true]]:ring-danger">
+        <Search className="size-4 shrink-0 text-muted" aria-hidden />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-labelledby={labelledBy}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
+          placeholder={t("add.searchPh")}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={MEDICINE_QUERY_MAX}
+          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted"
+        />
+      </label>
+      <div className="mt-2" aria-live="polite">
+        {!searchable ? (
+          <p className="text-xs text-muted">{t("add.searchHint")}</p>
+        ) : !current ? (
+          <Skeleton variant="list" count={2} />
+        ) : "error" in current ? (
+          <ErrorPanel error={current.error} onRetry={() => setAttempt((n) => n + 1)} />
+        ) : current.items.length === 0 ? (
+          <p className="text-sm text-muted">{t("add.noMatch")}</p>
+        ) : (
+          <ul className="max-h-56 divide-y divide-line/70 overflow-y-auto rounded-xl ring-1 ring-line">
+            {current.items.map((m) => (
+              <li key={m.id}>
+                <button type="button" onClick={() => onPick(m)} className="block w-full px-3 py-2 text-start hover:bg-paper focus:bg-paper focus:outline-none">
+                  <span className="block text-sm font-medium">{medLabel(m)}</span>
+                  <span className="block text-xs text-muted">
+                    {dciText(m)}
+                    {m.dosage_form ? ` · ${m.dosage_form.toLowerCase()}` : ""}
+                    {m.barcode_ean ? (
+                      <span className="ms-1 font-mono" dir="ltr">
+                        · {m.barcode_ean}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }

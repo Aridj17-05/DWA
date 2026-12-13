@@ -2,29 +2,40 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
-import { BellRing, ExternalLink, FileText, LogOut, Minus, MoonStar, Package, Plus, Search, ShieldAlert, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { signOut, type Session } from "@/lib/api";
-import { deleteBatch, errorKey, restoreBatch, setBatchTotal, useTables, writeErrorText } from "@/lib/db/api";
-import type { PharmacyRow, PharmacyStockRow } from "@/lib/db/schema";
-import { stockStatus } from "@/lib/db/functions";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BellRing, ExternalLink, FileText, LogOut, Minus, MoonStar, Package, Plus, Search, ShieldAlert, Trash2, TriangleAlert, X } from "lucide-react";
+import {
+  MAX_BOXES,
+  apiErrorKey,
+  deleteBatch,
+  isAuthError,
+  listStock,
+  setBatchTotal,
+  signOut,
+  type CatalogueMedicine,
+  type Session,
+  type StockBatch,
+} from "@/lib/api";
+import type { PharmacyRow } from "@/lib/db/schema";
 import { dutyShift } from "@/lib/db/views";
 import { agoText, dciText, fmtPrice, medName, minutesSince, strengthText } from "@/lib/format";
 import { useT } from "@/lib/locale";
+import type { MessageKey } from "@/lib/i18n";
 import { LanguageSwitcher } from "../language-switcher";
 import { useNow } from "@/lib/use-now";
 import { LogoMark } from "../logo";
 import { StatusBadge } from "../status";
+import { EmptyState, ErrorPanel, Skeleton } from "../states";
 import { AddBatchDialog } from "./add-batch-dialog";
 import { DemandPanel } from "./demand-panel";
 import { PrescriptionsInbox } from "./prescriptions-inbox";
-import { ReferDialog } from "./refer-dialog";
 import { ScanDialog } from "./scan-dialog";
 import { ReservationsInbox } from "./reservations-inbox";
 
 const EXPIRY_WINDOW_DAYS = 90;
-const MAX_BOXES = 9999;
 type Filter = "all" | "attention" | "low" | "out" | "expiring";
+type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready"; batches: StockBatch[] };
+type Notice = { text: string; action?: { label: string; run: () => void } };
 
 export function StockManager({ session }: { session: Session }) {
   const { t } = useT();
@@ -132,77 +143,177 @@ function PharmacyPicker({ pharmacies, value, onChange, light = false }: { pharma
 
 function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session }) {
   const { t, intl } = useT();
+  const router = useRouter();
   const dateFmt = new Intl.DateTimeFormat(intl, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const time = new Intl.DateTimeFormat(intl, { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Algiers" });
-  const db = useTables();
   const now = useNow();
   const nowMs = now?.getTime() ?? null;
+  const [load, setLoad] = useState<Load>({ status: "loading" });
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
-  const [removed, setRemoved] = useState<PharmacyStockRow | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  // Batches with a request in flight: their buttons are disabled. The ref is
+  // the synchronous guard, so a double click can't send two requests.
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const busyRef = useRef(new Set<string>());
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [adding, setAdding] = useState<{ key: number; medicine?: CatalogueMedicine } | null>(null);
+  // Each list load gets a number; an answer that isn't the latest is dropped.
+  const loadSeq = useRef(0);
 
   const verification = session.verification;
-  const batches = useMemo(() => db.pharmacy_stock.filter((s) => s.pharmacy_id === pharmacy.id), [db, pharmacy.id]);
-  const meds = useMemo(() => new Map(db.medicines.map((m) => [m.id, m])), [db]);
   const shift = nowMs === null ? undefined : dutyShift(pharmacy.id, nowMs);
 
-  const available = (s: PharmacyStockRow) => s.total_quantity - s.reserved_quantity;
-  const status = (s: PharmacyStockRow) => stockStatus(available(s), s.low_stock_threshold);
-  // Whole calendar days in Algiers: a batch expiring tomorrow is "1 d", today "0 d".
+  const fetchStock = useCallback(() => {
+    const seq = ++loadSeq.current;
+    const controller = new AbortController();
+    listStock(pharmacy.id, controller.signal).then(
+      (batches) => {
+        if (seq === loadSeq.current) setLoad({ status: "ready", batches });
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isAuthError(error)) return router.replace("/login");
+        if (seq === loadSeq.current) setLoad({ status: "error", error });
+      },
+    );
+    return controller;
+  }, [pharmacy.id, router]);
+
+  useEffect(() => {
+    const controller = fetchStock();
+    return () => controller.abort();
+  }, [fetchStock]);
+
+  const reload = () => void fetchStock();
+  const retry = () => {
+    setLoad({ status: "loading" });
+    reload();
+  };
+
+  /** Puts the server's copy of a batch in the list, and drops any older list load still on its way. */
+  const replaceRow = (row: StockBatch) => {
+    loadSeq.current++;
+    setLoad((prev) => (prev.status === "ready" ? { status: "ready", batches: prev.batches.map((b) => (b.id === row.id ? row : b)) } : prev));
+  };
+
+  const setBusyFor = (id: string, on: boolean) => {
+    if (on) busyRef.current.add(id);
+    else busyRef.current.delete(id);
+    setBusy(new Set(busyRef.current));
+  };
+
+  /** The message for a failed stock request; null when the person was sent to sign in. */
+  const failure = (e: unknown, specific: Partial<Record<string, MessageKey>> = {}): string | null => {
+    if (isAuthError(e)) {
+      router.replace("/login");
+      return null;
+    }
+    const code = apiErrorKey(e);
+    const key = specific[code] ?? (code === "forbidden" ? "common.forbidden" : code === "network_error" ? "common.networkError" : "common.genericError");
+    return t(key);
+  };
+
+  /** Sets a batch's total on the server. Resolves with the server's copy, or null if it failed. */
+  const setTotal = async (s: StockBatch, total: number): Promise<StockBatch | null> => {
+    if (busyRef.current.has(s.id)) return null;
+    setNotice(null);
+    if (!Number.isInteger(total) || total < 0) {
+      setNotice({ text: t("dash.qtyInvalid") });
+      return null;
+    }
+    if (total > MAX_BOXES) {
+      setNotice({ text: t("dash.qtyMax", { n: MAX_BOXES }) });
+      return null;
+    }
+    setBusyFor(s.id, true);
+    try {
+      const row = await setBatchTotal(s.id, total);
+      replaceRow(row);
+      return row;
+    } catch (e) {
+      const text = failure(e, { check_violation: "dash.qtyError", validation_failed: "dash.qtyInvalid" });
+      if (text) setNotice({ text });
+      // Gone in the meantime (deleted elsewhere): show the server's list again.
+      if (apiErrorKey(e) === "not_found") reload();
+      return null;
+    } finally {
+      setBusyFor(s.id, false);
+    }
+  };
+
+  /** A typed quantity: empty or invalid input puts the old value back instead of wiping the stock. */
+  const commitTyped = (input: HTMLInputElement, s: StockBatch) => {
+    const raw = input.value.trim();
+    const n = Number(raw);
+    if (raw === "" || !Number.isInteger(n) || n < 0 || n > MAX_BOXES) {
+      input.value = String(s.total_quantity);
+      if (raw !== "") setNotice({ text: n > MAX_BOXES ? t("dash.qtyMax", { n: MAX_BOXES }) : t("dash.qtyInvalid") });
+      return;
+    }
+    if (n !== s.total_quantity) {
+      // Show the server's value again if it refuses (for example below the reserved boxes).
+      void setTotal(s, n).then((row) => {
+        if (!row) input.value = String(s.total_quantity);
+      });
+    }
+  };
+
+  const remove = async (s: StockBatch) => {
+    if (busyRef.current.has(s.id)) return;
+    setConfirming(null);
+    setNotice(null);
+    setBusyFor(s.id, true);
+    try {
+      await deleteBatch(s.id);
+      // The server confirmed it: take the row out now, then load the list again.
+      loadSeq.current++;
+      setLoad((prev) => (prev.status === "ready" ? { status: "ready", batches: prev.batches.filter((b) => b.id !== s.id) } : prev));
+      reload();
+    } catch (e) {
+      if (apiErrorKey(e) === "foreign_key_violation") {
+        // Reservations point at it, so it stays; emptying it is the supported way out,
+        // but only once no boxes are held (the server refuses a total below the reserved ones).
+        const action = s.reserved_quantity === 0 ? { label: t("dash.setZero"), run: () => void setTotal(s, 0) } : undefined;
+        setNotice({ text: t("dash.deleteBlocked"), action });
+      } else {
+        const text = failure(e);
+        if (text) setNotice({ text });
+        if (apiErrorKey(e) === "not_found") reload();
+      }
+    } finally {
+      setBusyFor(s.id, false);
+    }
+  };
+
+  const openAdd = (medicine?: CatalogueMedicine) => setAdding((prev) => ({ key: (prev?.key ?? 0) + 1, medicine }));
+
+  const batches = load.status === "ready" ? load.batches : [];
+  // Whole calendar days in Algiers (UTC+1, no summer time): a batch expiring tomorrow is "1 d", today "0 d".
   const today = nowMs === null ? null : Date.parse(new Date(nowMs + 3_600_000).toISOString().slice(0, 10));
   const daysLeft = (iso: string) => (today === null ? Infinity : Math.round((Date.parse(iso) - today) / 86_400_000));
-  const isExpiring = (s: PharmacyStockRow) => s.total_quantity > 0 && daysLeft(s.expiry_date) <= EXPIRY_WINDOW_DAYS;
+  // "Expiring" is a 90-day warning window; whether a batch has expired comes from the server (is_expired).
+  const isExpiring = (s: StockBatch) => s.total_quantity > 0 && (s.is_expired || daysLeft(s.expiry_date) <= EXPIRY_WINDOW_DAYS);
 
   const counts = {
     all: batches.length,
-    low: batches.filter((s) => status(s) === "low_stock").length,
-    out: batches.filter((s) => status(s) === "out_of_stock").length,
+    low: batches.filter((s) => s.stock_status === "low_stock").length,
+    out: batches.filter((s) => s.stock_status === "out_of_stock").length,
     expiring: batches.filter(isExpiring).length,
   };
   const attention = counts.low + counts.out + counts.expiring;
 
+  // The server already sorts by medicine name, then soonest expiry.
   const visible = batches
-    .map((s) => ({ s, m: meds.get(s.medicine_id)! }))
-    .filter(({ m }) => m)
-    .filter(({ m }) => !q || (m.commercial_name + m.generic_dci_name).toLowerCase().includes(q.toLowerCase()))
-    .filter(({ s }) => {
-      const st = status(s);
+    .filter((s) => !q || (s.medicine_name + " " + s.generic_dci_name).toLowerCase().includes(q.toLowerCase()))
+    .filter((s) => {
+      const st = s.stock_status;
       if (filter === "low") return st === "low_stock";
       if (filter === "out") return st === "out_of_stock";
       if (filter === "expiring") return isExpiring(s);
       if (filter === "attention") return st !== "in_stock" || isExpiring(s);
       return true;
-    })
-    .sort((a, b) => a.m.commercial_name.localeCompare(b.m.commercial_name) || a.s.expiry_date.localeCompare(b.s.expiry_date));
-
-  const setTotal = (s: PharmacyStockRow, total: number) => {
-    setError(null);
-    if (total < s.reserved_quantity) return setError(t("dash.qtyError"));
-    if (total > MAX_BOXES) return setError(t("dash.qtyMax", { n: MAX_BOXES }));
-    setBatchTotal(s.id, total).catch((e) => setError(errorKey(e) === "check_violation" ? t("dash.qtyError") : writeErrorText(t, e)));
-  };
-
-  /** A typed quantity: empty or invalid input puts the old value back instead of wiping the stock. */
-  const commitTyped = (input: HTMLInputElement, s: PharmacyStockRow) => {
-    const raw = input.value.trim();
-    const n = Number(raw);
-    if (raw === "" || !Number.isInteger(n) || n < s.reserved_quantity || n > MAX_BOXES) {
-      input.value = String(s.total_quantity);
-      if (raw !== "") setError(n > MAX_BOXES ? t("dash.qtyMax", { n: MAX_BOXES }) : n < s.reserved_quantity ? t("dash.qtyError") : t("dash.qtyInvalid"));
-      return;
-    }
-    if (n !== s.total_quantity) setTotal(s, n);
-  };
-
-  const remove = async (s: PharmacyStockRow) => {
-    setError(null);
-    try {
-      setRemoved(await deleteBatch(s.id));
-    } catch (e) {
-      setError(errorKey(e) === "foreign_key_violation" ? t("dash.deleteBlocked") : writeErrorText(t, e));
-    }
-  };
+    });
 
   return (
     <>
@@ -223,9 +334,21 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
           <MoonStar className="size-4" aria-hidden />
           {shift ? t("dash.dutyShift", { from: time.format(Date.parse(shift.starts_at)), to: time.format(Date.parse(shift.ends_at)) }) : t("dash.noDuty")}
         </span>
-        <ScanDialog pharmacyId={pharmacy.id} />
-        <AddBatchDialog pharmacyId={pharmacy.id} />
+        <ScanDialog batches={batches} disabled={load.status !== "ready"} onIncrement={(s) => setTotal(s, s.total_quantity + 1)} onNewBatch={(m) => openAdd(m)} />
+        <button type="button" onClick={() => openAdd()} className="flex h-10 items-center gap-2 rounded-xl bg-green px-4 text-sm font-medium text-white transition-colors duration-150 hover:bg-green-700">
+          <Plus className="size-4" aria-hidden /> {t("dash.add")}
+        </button>
       </header>
+      {adding && (
+        <AddBatchDialog
+          key={adding.key}
+          pharmacyId={pharmacy.id}
+          open
+          onOpenChange={(o) => !o && setAdding(null)}
+          initialMedicine={adding.medicine}
+          onCreated={reload}
+        />
+      )}
 
       <div className="grid gap-x-6 xl:grid-cols-2">
         <ReservationsInbox pharmacyId={pharmacy.id} />
@@ -235,10 +358,10 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
 
       {/* Tiles double as filters */}
       <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile label={t("dash.carried")} value={counts.all} active={filter === "all"} onClick={() => setFilter("all")} />
-        <Tile label={t("dash.lowTile")} value={counts.low} tone="amber" active={filter === "low"} onClick={() => setFilter("low")} />
-        <Tile label={t("dash.outTile")} value={counts.out} tone="danger" active={filter === "out"} onClick={() => setFilter("out")} />
-        <Tile label={t("dash.expiring", { n: EXPIRY_WINDOW_DAYS })} value={nowMs === null ? null : counts.expiring} tone="amber" active={filter === "expiring"} onClick={() => setFilter("expiring")} />
+        <Tile label={t("dash.carried")} value={load.status === "ready" ? counts.all : null} active={filter === "all"} onClick={() => setFilter("all")} />
+        <Tile label={t("dash.lowTile")} value={load.status === "ready" ? counts.low : null} tone="amber" active={filter === "low"} onClick={() => setFilter("low")} />
+        <Tile label={t("dash.outTile")} value={load.status === "ready" ? counts.out : null} tone="danger" active={filter === "out"} onClick={() => setFilter("out")} />
+        <Tile label={t("dash.expiring", { n: EXPIRY_WINDOW_DAYS })} value={nowMs === null || load.status !== "ready" ? null : counts.expiring} tone="amber" active={filter === "expiring"} onClick={() => setFilter("expiring")} />
       </div>
 
       {attention > 0 && filter === "all" && (
@@ -264,112 +387,130 @@ function Board({ pharmacy, session }: { pharmacy: PharmacyRow; session: Session 
           </button>
         )}
       </div>
-      {error && (
-        <p role="alert" className="mt-3 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
-          {error}
-        </p>
+      {notice && (
+        <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+          <p className="flex-1">{notice.text}</p>
+          {notice.action && (
+            <button
+              type="button"
+              onClick={() => {
+                const run = notice.action!.run;
+                setNotice(null);
+                run();
+              }}
+              className="font-medium underline underline-offset-4"
+            >
+              {notice.action.label}
+            </button>
+          )}
+        </div>
       )}
 
       <div className="surface relative mt-4 overflow-x-auto rounded-card">
-        <table className="w-full min-w-[860px] text-start text-sm">
-          <thead className="text-xs text-muted">
-            <tr className="border-b border-line">
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colMedicine")}</th>
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colBatch")}</th>
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colQty")}</th>
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colStatus")}</th>
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colExpiry")}</th>
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colPrice")}</th>
-              <th className="px-5 py-3 text-start font-medium">{t("dash.colUpdated")}</th>
-              <th className="px-5 py-3">
-                <span className="sr-only">{t("dash.actions")}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line/70">
-            {visible.map(({ s, m }, i) => {
-              const days = daysLeft(s.expiry_date);
-              const expiring = isExpiring(s);
-              const st = status(s);
-              return (
-                <tr key={s.id} className="row-in" style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}>
-                  <td className="px-5 py-3">
-                    <p className="font-medium">
-                      {medName(m)} <span className="font-mono text-xs text-muted">{strengthText(m.strength)}</span>
-                    </p>
-                    <p className="text-xs text-muted">{dciText(m)}</p>
-                  </td>
-                  <td className="px-5 py-3 font-mono text-xs text-muted" dir="ltr">
-                    {s.batch_barcode}
-                  </td>
-                  <td className="px-5 py-3">
-                    <div className="inline-flex items-center rounded-lg bg-surface ring-1 ring-line">
-                      <button type="button" onClick={() => setTotal(s, s.total_quantity - 1)} disabled={s.total_quantity <= s.reserved_quantity} aria-label={t("dash.oneLess", { name: medName(m) })} className="grid size-9 place-items-center rounded-s-lg text-muted hover:bg-paper hover:text-ink disabled:opacity-30">
-                        <Minus className="size-3.5" />
-                      </button>
-                      <input
-                        key={s.updated_at}
-                        type="number"
-                        inputMode="numeric"
-                        min={s.reserved_quantity}
-                        defaultValue={s.total_quantity}
-                        max={MAX_BOXES}
-                        onBlur={(e) => commitTyped(e.currentTarget, s)}
-                        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                        aria-label={t("dash.qtyOf", { name: medName(m) })}
-                        className="qty-input h-9 w-14 bg-transparent text-center font-mono nums outline-none"
-                      />
-                      <button type="button" onClick={() => setTotal(s, s.total_quantity + 1)} aria-label={t("dash.oneMore", { name: medName(m) })} className="grid size-9 place-items-center rounded-e-lg text-muted hover:bg-paper hover:text-ink">
-                        <Plus className="size-3.5" />
-                      </button>
-                    </div>
-                    {s.reserved_quantity > 0 && <p className="mt-1 text-xs text-muted">{t("dash.reserved", { n: s.reserved_quantity })}</p>}
-                  </td>
-                  <td className="px-5 py-3">
-                    <StatusBadge status={st} />
-                  </td>
-                  <td className={`px-5 py-3 font-mono text-xs nums ${expiring ? "font-medium text-amber-ink" : "text-muted"}`}>
-                    {dateFmt.format(new Date(s.expiry_date))}
-                    {expiring && <span className="ms-1.5">· {days < 0 ? t("dash.expired") : t("dash.days", { n: days })}</span>}
-                  </td>
-                  <td className="px-5 py-3 font-mono text-xs nums text-muted">{s.price_dzd === null ? "–" : fmtPrice(s.price_dzd)}</td>
-                  <td className="px-5 py-3 font-mono text-xs text-muted">{nowMs === null ? "–" : agoText(t, minutesSince(s.updated_at, nowMs))}</td>
-                  <td className="px-5 py-3 text-end">
-                    <span className="inline-flex items-center gap-1.5">
-                      {st !== "in_stock" && <ReferDialog from={pharmacy} medicine={m} />}
-                      <button type="button" onClick={() => remove(s)} aria-label={t("dash.stopListing", { name: medName(m) })} className="grid size-9 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger">
-                        <Trash2 className="size-4" />
-                      </button>
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!visible.length && (
-          <div className="px-6 py-14 text-center">
-            <p className="font-semibold">{batches.length ? t("dash.nothing") : t("dash.empty")}</p>
-            <p className="mt-1 text-sm text-muted">{filter !== "all" || q ? t("dash.noMatch") : t("dash.addFirst")}</p>
-          </div>
+        {load.status === "loading" ? (
+          <Skeleton variant="row" count={5} />
+        ) : load.status === "error" ? (
+          apiErrorKey(load.error) === "forbidden" ? (
+            <p role="alert" className="px-6 py-12 text-center font-medium">
+              {t("common.forbidden")}
+            </p>
+          ) : (
+            <ErrorPanel error={load.error} onRetry={retry} />
+          )
+        ) : batches.length === 0 ? (
+          <EmptyState icon={<Package className="size-5" />} title={t("dash.empty")} description={t("dash.addFirst")} actionLabel={t("dash.add")} onAction={() => openAdd()} />
+        ) : visible.length === 0 ? (
+          <EmptyState icon={<Search className="size-5" />} title={t("dash.nothing")} description={t("dash.noMatch")} />
+        ) : (
+          <table className="w-full min-w-[860px] text-start text-sm">
+            <thead className="text-xs text-muted">
+              <tr className="border-b border-line">
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colMedicine")}</th>
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colBatch")}</th>
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colQty")}</th>
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colStatus")}</th>
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colExpiry")}</th>
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colPrice")}</th>
+                <th className="px-5 py-3 text-start font-medium">{t("dash.colUpdated")}</th>
+                <th className="px-5 py-3">
+                  <span className="sr-only">{t("dash.actions")}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/70">
+              {visible.map((s, i) => {
+                const name = medName({ commercial_name: s.medicine_name });
+                const days = daysLeft(s.expiry_date);
+                const expiring = isExpiring(s);
+                const rowBusy = busy.has(s.id);
+                return (
+                  <tr key={s.id} aria-busy={rowBusy} className="row-in" style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}>
+                    <td className="px-5 py-3">
+                      <p className="font-medium">
+                        {name} <span className="font-mono text-xs text-muted">{strengthText(s.strength)}</span>
+                      </p>
+                      <p className="text-xs text-muted">{dciText(s)}</p>
+                    </td>
+                    <td className="px-5 py-3 font-mono text-xs text-muted" dir="ltr">
+                      {s.batch_barcode}
+                    </td>
+                    <td className="px-5 py-3">
+                      <div className="inline-flex items-center rounded-lg bg-surface ring-1 ring-line">
+                        <button type="button" onClick={() => void setTotal(s, s.total_quantity - 1)} disabled={rowBusy || s.total_quantity <= s.reserved_quantity} aria-label={t("dash.oneLess", { name })} className="grid size-9 place-items-center rounded-s-lg text-muted hover:bg-paper hover:text-ink disabled:opacity-30">
+                          <Minus className="size-3.5" />
+                        </button>
+                        <input
+                          key={s.updated_at}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={MAX_BOXES}
+                          defaultValue={s.total_quantity}
+                          disabled={rowBusy}
+                          onBlur={(e) => commitTyped(e.currentTarget, s)}
+                          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                          aria-label={t("dash.qtyOf", { name })}
+                          className="qty-input h-9 w-16 bg-transparent text-center font-mono nums outline-none"
+                        />
+                        <button type="button" onClick={() => void setTotal(s, s.total_quantity + 1)} disabled={rowBusy || s.total_quantity >= MAX_BOXES} aria-label={t("dash.oneMore", { name })} className="grid size-9 place-items-center rounded-e-lg text-muted hover:bg-paper hover:text-ink disabled:opacity-30">
+                          <Plus className="size-3.5" />
+                        </button>
+                      </div>
+                      {s.reserved_quantity > 0 && <p className="mt-1 text-xs text-muted">{t("dash.reserved", { n: s.reserved_quantity })}</p>}
+                    </td>
+                    <td className="px-5 py-3">
+                      <StatusBadge status={s.stock_status} />
+                    </td>
+                    <td className={`px-5 py-3 font-mono text-xs nums ${s.is_expired ? "font-medium text-danger" : expiring ? "font-medium text-amber-ink" : "text-muted"}`}>
+                      {dateFmt.format(new Date(s.expiry_date))}
+                      {s.is_expired ? <span className="ms-1.5">· {t("dash.expired")}</span> : expiring && <span className="ms-1.5">· {t("dash.days", { n: days })}</span>}
+                    </td>
+                    <td className="px-5 py-3 font-mono text-xs nums text-muted">{s.price_dzd === null ? "–" : fmtPrice(s.price_dzd)}</td>
+                    <td className="px-5 py-3 font-mono text-xs text-muted">{nowMs === null ? "–" : agoText(t, minutesSince(s.updated_at, nowMs))}</td>
+                    <td className="px-5 py-3 text-end">
+                      {confirming === s.id ? (
+                        <span className="inline-flex items-center gap-2 text-xs">
+                          <span className="text-muted">{t("dash.deleteConfirm")}</span>
+                          <button type="button" onClick={() => void remove(s)} disabled={rowBusy} className="h-8 rounded-lg bg-danger px-2.5 font-medium text-white disabled:opacity-50">
+                            {t("dash.deleteYes")}
+                          </button>
+                          <button type="button" onClick={() => setConfirming(null)} className="h-8 rounded-lg px-2 font-medium text-muted hover:text-ink">
+                            {t("common.cancel")}
+                          </button>
+                        </span>
+                      ) : (
+                        <button type="button" onClick={() => setConfirming(s.id)} disabled={rowBusy} aria-label={t("dash.stopListing", { name })} className="grid size-9 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-30">
+                          <Trash2 className="size-4" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         )}
       </div>
-
-      {removed && (
-        <div role="status" className="toast-in fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-ink px-4 py-3 text-sm text-paper shadow-lg">
-          <span>{t("dash.removed", { name: medName(meds.get(removed.medicine_id) ?? { commercial_name: "" }) })}</span>
-          <button
-            type="button"
-            onClick={() => {
-              void restoreBatch(removed);
-              setRemoved(null);
-            }}
-            className="inline-flex items-center gap-1.5 font-medium text-neon"
-          >
-            <Undo2 className="size-4" aria-hidden /> {t("dash.undo")}
-          </button>
-        </div>
-      )}
     </>
   );
 }
