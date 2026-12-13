@@ -1,37 +1,39 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, Phone, Send, Users, X } from "lucide-react";
-import { useTables } from "@/lib/db/api";
-import type { MedicineRow, PharmacyRow } from "@/lib/db/schema";
-import { searchAvailability } from "@/lib/db/views";
+import { searchMedicines, type GeoPoint, type SearchResultItem } from "@/lib/api";
 import { fmtKm, medLabel, medName } from "@/lib/format";
-import { useNow } from "@/lib/use-now";
 import { useT } from "@/lib/locale";
+import { ErrorPanel, Skeleton } from "../states";
+
+/** How many colleagues to show. */
+const SHOWN = 5;
+
+type From = { id: string; name: string; wilaya: string; location: GeoPoint | null };
+type Medicine = { id: string; commercial_name: string; strength: string | null };
+type Found = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready"; rows: SearchResultItem[] };
 
 /*
- * Out of something? See which colleagues nearby have it (the same search a
- * patient runs) and send the patient there with a ready-made text.
+ * Out of something? See which colleagues nearby have it, with the same search
+ * a patient runs (GET /search, which records nothing), and send the patient
+ * there with a ready-made text. The search goes by name, so only rows for this
+ * exact medicine are kept.
  */
-export function ReferDialog({ from, medicine }: { from: PharmacyRow; medicine: MedicineRow }) {
+export function ReferDialog({ from, medicine }: { from: From; medicine: Medicine }) {
   const { t } = useT();
-  const db = useTables();
-  const now = useNow();
+  const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
-  const nearby =
-    now && from.location
-      ? searchAvailability(db, now.getTime(), { medicineIds: [medicine.id], latitude: from.location.lat, longitude: from.location.lng, inStockOnly: true })
-          .filter((r) => r.pharmacyId !== from.id)
-          .slice(0, 4)
-      : [];
-
-  const message = (r: (typeof nearby)[number]) =>
-    `${medLabel(medicine)} est disponible à la ${r.pharmacyName}, ${r.address}, ${r.commune}.${r.phone ? ` Tél ${r.phone}.` : ""} Orienté par la ${from.name} via dwa.`;
-
   return (
-    <Dialog.Root onOpenChange={() => setCopied(null)}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        setCopied(null);
+      }}
+    >
       <Dialog.Trigger className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-green ring-1 ring-line hover:bg-green-soft" aria-label={t("ref.buttonLabel", { name: medName(medicine) })}>
         <Users className="size-3.5" aria-hidden /> {t("ref.button")}
       </Dialog.Trigger>
@@ -47,58 +49,101 @@ export function ReferDialog({ from, medicine }: { from: PharmacyRow; medicine: M
               <X className="size-4" />
             </Dialog.Close>
           </div>
-
-          {nearby.length === 0 ? (
-            <p className="mt-6 rounded-lg bg-paper p-4 text-sm text-muted">{t("ref.none")}</p>
-          ) : (
-            <ul className="mt-5 divide-y divide-line/70">
-              {nearby.map((r) => (
-                <li key={r.pharmacyId} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-medium">{r.pharmacyName}</span>
-                    <span className="block text-xs text-muted">
-                      {r.commune}
-                      {r.distanceMeters !== null && (
-                        <>
-                          {" "}
-                          · <span className="font-mono">{fmtKm(r.distanceMeters)}</span>
-                        </>
-                      )}{" "}
-                      · <span className="font-mono">{t("common.boxes", { n: r.totalAvailable })}</span>
-                    </span>
-                  </span>
-                  {r.phone && (
-                    <a href={`tel:${r.phone.replace(/\s/g, "")}`} aria-label={t("ref.callLabel", { name: r.pharmacyName })} className="grid size-8 place-items-center rounded-lg text-muted ring-1 ring-line hover:text-ink">
-                      <Phone className="size-3.5" />
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(message(r));
-                      } catch {}
-                      setCopied(r.pharmacyId);
-                    }}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-green px-3 text-xs font-medium text-white hover:bg-green-700"
-                  >
-                    {copied === r.pharmacyId ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
-                    {copied === r.pharmacyId ? t("ref.copied") : t("ref.copy")}
-                  </button>
-                  <a href={`sms:?body=${encodeURIComponent(message(r))}`} aria-label={t("ref.sms")} className="grid size-8 place-items-center rounded-lg text-muted ring-1 ring-line hover:text-ink">
-                    <Send className="size-3.5" />
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-          {copied && (
-            <p className="mt-4 rounded-lg bg-paper p-3 text-xs text-muted" role="status">
-              {message(nearby.find((r) => r.pharmacyId === copied)!)}
-            </p>
-          )}
+          {/* Mounted only while open: each opening reads the current stock again. */}
+          {open && <Colleagues from={from} medicine={medicine} copied={copied} onCopied={setCopied} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+function Colleagues({ from, medicine, copied, onCopied }: { from: From; medicine: Medicine; copied: string | null; onCopied: (id: string) => void }) {
+  const { t } = useT();
+  const [found, setFound] = useState<Found>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // Nearest first from the pharmacy's map point; without one, the pharmacies of its wilaya.
+    const where = from.location ? { lat: from.location.lat, lng: from.location.lng } : { wilaya: from.wilaya };
+    searchMedicines({ q: medicine.commercial_name, in_stock: true, allow_equivalents: false, limit: 100, ...where }, controller.signal).then(
+      (res) =>
+        setFound({
+          status: "ready",
+          rows: res.results.filter((r) => r.medicine_id === medicine.id && r.pharmacy_id !== from.id).slice(0, SHOWN),
+        }),
+      (error: unknown) => {
+        if (!controller.signal.aborted) setFound({ status: "error", error });
+      },
+    );
+    return () => controller.abort();
+  }, [from.id, from.location, from.wilaya, medicine.id, medicine.commercial_name, attempt]);
+
+  /** The text the patient gets, in the language of the dashboard. */
+  const message = (r: SearchResultItem) =>
+    t("ref.message", { medicine: medLabel(medicine), pharmacy: r.pharmacy_name, address: r.address, commune: r.commune, from: from.name }) +
+    (r.phone ? ` ${t("ref.messagePhone", { phone: r.phone })}` : "");
+
+  if (found.status === "loading") return <Skeleton variant="list" count={2} className="mt-5" />;
+  if (found.status === "error")
+    return (
+      <ErrorPanel
+        error={found.error}
+        onRetry={() => {
+          setFound({ status: "loading" });
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
+  if (found.rows.length === 0) return <p className="mt-6 rounded-lg bg-paper p-4 text-sm text-muted">{t("ref.none")}</p>;
+
+  const picked = found.rows.find((r) => r.pharmacy_id === copied);
+  return (
+    <>
+      <ul className="mt-5 divide-y divide-line/70">
+        {found.rows.map((r) => (
+          <li key={r.pharmacy_id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{r.pharmacy_name}</span>
+              <span className="block text-xs text-muted">
+                {r.commune}
+                {r.distance_meters !== null && (
+                  <>
+                    {" "}
+                    · <span className="font-mono">{fmtKm(r.distance_meters)}</span>
+                  </>
+                )}{" "}
+                · <span className="font-mono">{t("common.boxes", { n: r.total_available })}</span>
+              </span>
+            </span>
+            {r.phone && (
+              <a href={`tel:${r.phone.replace(/\s/g, "")}`} aria-label={t("ref.callLabel", { name: r.pharmacy_name })} className="grid size-8 place-items-center rounded-lg text-muted ring-1 ring-line hover:text-ink">
+                <Phone className="size-3.5" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                // The text is also shown below, so a refused clipboard still leaves it readable.
+                await navigator.clipboard?.writeText(message(r)).catch(() => undefined);
+                onCopied(r.pharmacy_id);
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-green px-3 text-xs font-medium text-white hover:bg-green-700"
+            >
+              {copied === r.pharmacy_id ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+              {copied === r.pharmacy_id ? t("ref.copied") : t("ref.copy")}
+            </button>
+            <a href={`sms:?body=${encodeURIComponent(message(r))}`} aria-label={t("ref.sms")} className="grid size-8 place-items-center rounded-lg text-muted ring-1 ring-line hover:text-ink">
+              <Send className="size-3.5 rtl:-scale-x-100" />
+            </a>
+          </li>
+        ))}
+      </ul>
+      {picked && (
+        <p className="mt-4 rounded-lg bg-paper p-3 text-xs text-muted" role="status">
+          {message(picked)}
+        </p>
+      )}
+    </>
   );
 }
