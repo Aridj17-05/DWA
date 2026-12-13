@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Cairo, Plus_Jakarta_Sans, Inter } from "next/font/google";
 import { introBootScript } from "@/lib/intro-boot";
+import { getLocale } from "@/lib/i18n-server";
 import { SwRegister } from "@/components/sw-register";
+import { OfflineBanner } from "@/components/states";
 import "./globals.css";
 
 const heading = Plus_Jakarta_Sans({ variable: "--font-heading", subsets: ["latin"] });
@@ -18,7 +20,9 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { themeColor: "#061519" };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  // Same cookie the pages read; only the offline banner needs it up here.
+  const locale = await getLocale();
   return (
     <html lang="en" suppressHydrationWarning className={`${heading.variable} ${body.variable} ${arabic.variable} h-full antialiased`}>
       <head>
@@ -26,6 +30,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body className="flex min-h-full flex-col bg-paper font-sans text-ink">
         {children}
+        <OfflineBanner locale={locale} />
         <SwRegister />
       </body>
     </html>
