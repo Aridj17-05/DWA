@@ -1,0 +1,145 @@
+# Local development: database, migrations and seed, API, worker and site.
+#
+#   cp .env.example .env      # then set SESSION_SECRET (32+ characters)
+#   docker compose up --build
+#
+# Site: http://localhost:3000    API: http://localhost:4000
+# Open the site as "localhost", not 127.0.0.1: the API only accepts browser
+# requests from http://localhost:3000 (CORS), and the session cookie is set
+# for the "localhost" host.
+#
+# This runs its own PostGIS database in a container. DATABASE_URL and the
+# Supabase settings in .env are NOT used here, so nothing touches the shared
+# Supabase project. Only the variables listed under "environment" reach the
+# containers.
+
+name: dwa
+
+# sslmode=disable: the local database has no TLS, and it overrides the
+# always-on SSL option in database/client.ts and apps/backend/src/db.ts.
+x-database-url: &database-url "postgres://${POSTGRES_USER:-dwa}:${POSTGRES_PASSWORD:-dwa_dev_password}@db:5432/${POSTGRES_DB:-dwa}?sslmode=disable"
+
+services:
+  db:
+    # 16-3.5 is the maintained PostgreSQL 16 tag (16-3.4 stopped getting
+    # rebuilds in 2024). postgis/postgis is published for amd64 only, so Apple
+    # Silicon Macs run it through Docker Desktop's emulation.
+    image: postgis/postgis:16-3.5
+    platform: linux/amd64
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dwa}
+      POSTGRES_USER: ${POSTGRES_USER:-dwa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dwa_dev_password}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    # No published port: only the other containers reach it. For a SQL shell:
+    #   docker compose exec db psql -U dwa dwa
+    healthcheck:
+      # -h 127.0.0.1 checks over TCP. During first-time setup Postgres only
+      # listens on its Unix socket, so this passes only once it really
+      # accepts the network connections the other services use.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # Runs once per `docker compose up`, then exits: migrations every time, the
+  # seed only on an empty database (see infra/docker/migrate-and-seed.sh).
+  migrate:
+    build:
+      context: .
+      dockerfile: infra/docker/migrate.Dockerfile
+    environment:
+      DATABASE_URL: *database-url
+    volumes:
+      # new migration files are picked up without rebuilding the image
+      - ./database:/app/database:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile.dev
+    # Refuse to start without a real SESSION_SECRET. On its own the API would
+    # pick a random one and sign everyone out at each restart.
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$${#SESSION_SECRET}" -lt 32 ]; then
+          echo "SESSION_SECRET must be at least 32 characters. Set it in .env (see .env.example)." >&2
+          exit 1
+        fi
+        exec npm run dev
+    environment:
+      DATABASE_URL: *database-url
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      FRONTEND_URL: http://localhost:3000
+      # Signs the links to local uploads. The fixed fallback is for this
+      # local setup only; it keeps links working across restarts.
+      FILES_SECRET: ${FILES_SECRET:-local-docker-dev-files-secret-not-for-production}
+      # Empty key: payments use the site's test page (/pay/demo), no real money.
+      CHARGILY_SECRET_KEY: ${CHARGILY_SECRET_KEY:-}
+      CHARGILY_MODE: ${CHARGILY_MODE:-test}
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      # hot reload: `tsx watch` restarts the API when a file in src/ changes
+      - ./apps/backend/src:/app/apps/backend/src
+      # prescription images and licence documents (no Supabase storage here)
+      - uploads:/app/apps/backend/.uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # /health answers 200 even when the database is unreachable, so check a
+      # read-only route that queries it.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/pharmacies?limit=1').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: on-failure:3
+
+  # Background jobs (alerts, reminders). Same image as the API, but it runs
+  # src/worker.ts, which doesn't start the HTTP server.
+  worker:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile.dev
+    command: ["npm", "run", "worker"]
+    environment:
+      DATABASE_URL: *database-url
+    volumes:
+      # restart the service to pick up changes: docker compose restart worker
+      - ./apps/backend/src:/app/apps/backend/src
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: on-failure:3
+
+  frontend:
+    build:
+      context: ./apps/frontend
+      dockerfile: Dockerfile.dev
+    command: ["npm", "run", "dev", "--", "--hostname", "0.0.0.0"]
+    environment:
+      # Read by the browser, so it must be the address the browser uses, not
+      # the container name "backend".
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      # hot reload for pages, components and static files
+      - ./apps/frontend/src:/app/apps/frontend/src
+      - ./apps/frontend/public:/app/apps/frontend/public
+    restart: on-failure:3
+
+volumes:
+  db-data:
+  uploads:

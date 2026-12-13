@@ -1,0 +1,16 @@
+# Development image for the Next.js site (see docker-compose.yml).
+# Not for production: it runs `next dev`.
+FROM node:24-bookworm-slim
+
+WORKDIR /app/apps/frontend
+
+ENV NEXT_TELEMETRY_DISABLED=1
+
+# Dependencies first, so editing source code doesn't reinstall them.
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+
+EXPOSE 3000
+CMD ["npm", "run", "dev"]

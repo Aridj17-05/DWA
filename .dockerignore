@@ -1,0 +1,9 @@
+# Build context of the "migrate" image (infra/docker/migrate.Dockerfile).
+# Only what it needs is sent; .env and node_modules never are.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!database/
+!infra/docker/migrate-and-seed.sh
+database/backups/*.json

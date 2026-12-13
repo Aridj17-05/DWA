@@ -1,0 +1,14 @@
+# Development image for the API and the worker (see docker-compose.yml).
+# Not for production: it runs tsx with dev dependencies installed.
+FROM node:24-bookworm-slim
+
+WORKDIR /app/apps/backend
+
+# Dependencies first, so editing source code doesn't reinstall them.
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+
+EXPOSE 4000
+CMD ["npm", "run", "dev"]

@@ -25,6 +25,36 @@ DWA is a production-grade database and backend infrastructure layer designed to 
 
 ## Getting Started
 
+### Quick start with Docker (whole stack, local database)
+
+Needs only Docker (Docker Desktop on macOS and Windows). From the repository root:
+
+```bash
+cp .env.example .env
+# set SESSION_SECRET in .env to 32+ random characters:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+docker compose up --build
+```
+
+- Site: http://localhost:3000 and API: http://localhost:4000. Open the site as `localhost`, not `127.0.0.1`, or sign-in won't work.
+- The first start applies the migrations and seeds the local database (5,425 medicines, 500 pharmacies). Later starts keep your data and only apply new migrations.
+- This uses its own PostGIS database in a container. The `DATABASE_URL` and Supabase keys in `.env` are not used, so the shared Supabase project is never touched.
+- The seeded pharmacist accounts have no usable password. To sign in, create an account on the sign-up page.
+- Payments use the test page (`/pay/demo`) unless `CHARGILY_SECRET_KEY` is set. Uploaded files are kept in a Docker volume.
+- Code changes in `apps/backend/src` and `apps/frontend/src` reload on their own. After changing a `package.json` or a config file (`next.config.ts`, `tsconfig.json`...), run `docker compose up --build` again.
+- On Apple Silicon Macs the database image runs through emulation (PostGIS publishes it for amd64 only). It works, but the first seed is slower.
+
+| Command | What it does |
+| :--- | :--- |
+| `docker compose up --build` | Builds the images if needed and starts everything |
+| `docker compose ps` | Shows each service's state (`migrate` should be `exited (0)`) |
+| `docker compose logs -f backend` | Follows one service's logs |
+| `docker compose exec db psql -U dwa dwa` | SQL shell on the local database |
+| `docker compose down` | Stops everything and keeps the data |
+| `docker compose down -v` | Stops everything and **deletes** the local database and uploads; the next start seeds again |
+
+The steps below are for running the apps without Docker, against your own PostgreSQL or the shared Supabase project.
+
 ### Prerequisites
 
 - **Node.js**: `v18.0.0` or higher
