@@ -56,6 +56,17 @@ export function ReservationsInbox({ pharmacyId, onStockChanged }: { pharmacyId: 
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const busyRef = useRef(new Set<string>());
   const [confirming, setConfirming] = useState<string | null>(null);
+  // Keeping a reservation puts the keyboard focus back on its decline button.
+  const refocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (confirming !== null || !refocus.current) return;
+    document.getElementById(refocus.current)?.focus();
+    refocus.current = null;
+  }, [confirming]);
+  const keep = (id: string) => {
+    refocus.current = `decline-${id}`;
+    setConfirming(null);
+  };
   // Each read gets a number; an answer that isn't the latest is dropped.
   const loadSeq = useRef(0);
   const inFlight = useRef<AbortController | null>(null);
@@ -161,7 +172,10 @@ export function ReservationsInbox({ pharmacyId, onStockChanged }: { pharmacyId: 
         <h2 className="flex items-center gap-2 font-display text-lg font-semibold">
           <BellRing className="size-4 text-green" aria-hidden /> {t("dash.reservations")}
         </h2>
-        {waiting > 0 && <span className="rounded-full bg-green px-2 py-0.5 font-mono text-xs font-medium text-white">{t("inbox.new", { n: waiting })}</span>}
+        {/* Always in the page, so a screen reader announces the count even when the first reservation arrives. */}
+        <span aria-live="polite" aria-atomic="true">
+          {waiting > 0 && <span className="rounded-full bg-green px-2 py-0.5 font-mono text-xs font-medium text-white">{t("inbox.new", { n: waiting })}</span>}
+        </span>
         <span className="ms-auto text-xs text-muted">{t("inbox.note")}</span>
       </div>
       {notice && (
@@ -196,8 +210,11 @@ export function ReservationsInbox({ pharmacyId, onStockChanged }: { pharmacyId: 
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">
                     {r.quantity} × {medName({ commercial_name: r.medicine_name })} <span className="font-mono text-xs text-muted">{strengthText(r.medicine_strength)}</span>
-                    <span className="ms-1.5 font-mono text-[11px] text-muted" dir="ltr">
-                      ({r.batch_barcode})
+                    {/* Spacing outside, dir="ltr" inside: on a left-to-right element "ms" would be its left side, the wrong one in Arabic. */}
+                    <span className="ms-1.5 font-mono text-[11px] text-muted">
+                      <span dir="ltr" className="whitespace-nowrap">
+                        ({r.batch_barcode})
+                      </span>
                     </span>
                   </span>
                   {r.hold_expires_at && (
@@ -209,12 +226,13 @@ export function ReservationsInbox({ pharmacyId, onStockChanged }: { pharmacyId: 
                 </span>
                 <span className="text-xs text-muted">{STATE_KEY[r.status] ? t(STATE_KEY[r.status]!) : ""}</span>
                 {confirming === r.id ? (
-                  <span className="flex items-center gap-2 text-xs">
+                  <span className="flex items-center gap-2 text-xs" onKeyDown={(e) => e.key === "Escape" && keep(r.id)}>
                     <span className="text-muted">{t("inbox.declineConfirm")}</span>
                     <button type="button" onClick={() => void act(r, (id) => closeReservation(id, "cancelled"), true)} disabled={rowBusy} className="h-8 rounded-lg bg-danger px-2.5 font-medium text-white disabled:opacity-50">
                       {t("inbox.declineYes")}
                     </button>
-                    <button type="button" onClick={() => setConfirming(null)} className="h-8 rounded-lg px-2 font-medium text-muted hover:text-ink">
+                    {/* Focus lands on the safe answer, so a stray Enter doesn't decline. */}
+                    <button type="button" autoFocus onClick={() => keep(r.id)} className="h-8 rounded-lg px-2 font-medium text-muted hover:text-ink">
                       {t("inbox.keep")}
                     </button>
                   </span>
@@ -233,6 +251,7 @@ export function ReservationsInbox({ pharmacyId, onStockChanged }: { pharmacyId: 
                     )}
                     <button
                       type="button"
+                      id={`decline-${r.id}`}
                       onClick={() => setConfirming(r.id)}
                       disabled={rowBusy}
                       aria-label={t("inbox.decline", { code: r.pickup_code ?? "" })}

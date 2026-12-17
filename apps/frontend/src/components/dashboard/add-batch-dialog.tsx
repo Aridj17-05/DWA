@@ -309,8 +309,11 @@ function MedicinePicker({ labelledBy, invalid, describedBy, onPick }: { labelled
                     {dciText(m)}
                     {m.dosage_form ? ` · ${m.dosage_form.toLowerCase()}` : ""}
                     {m.barcode_ean ? (
-                      <span className="ms-1 font-mono" dir="ltr">
-                        · {m.barcode_ean}
+                      <span className="ms-1">
+                        · {/* the dot stays between name and barcode in Arabic too */}
+                        <span className="font-mono" dir="ltr">
+                          {m.barcode_ean}
+                        </span>
                       </span>
                     ) : null}
                   </span>

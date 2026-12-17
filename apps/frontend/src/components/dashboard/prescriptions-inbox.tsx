@@ -233,7 +233,12 @@ function PrescriptionItem({
           {time.format(Date.parse(rx.created_at))}
           {others > 0 && <> · {t("rxi.others", { n: others })}</>}
         </p>
-        {rx.patient_notes && <p className="mt-1">“{rx.patient_notes}”</p>}
+        {/* <q> draws the quote marks of the page's language; dir="auto" lays out a note written in another script correctly. */}
+        {rx.patient_notes && (
+          <p className="mt-1">
+            <q dir="auto">{rx.patient_notes}</q>
+          </p>
+        )}
         {rx.answered_by_us ? (
           <p className="mt-2 rounded-lg bg-green-soft px-3 py-2 text-green">{t("rxi.answered")}</p>
         ) : (

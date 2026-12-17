@@ -157,6 +157,17 @@ function Board({ pharmacy, session }: { pharmacy: OwnedPharmacy; session: Sessio
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const busyRef = useRef(new Set<string>());
   const [confirming, setConfirming] = useState<string | null>(null);
+  // Changing one's mind about a delete puts the keyboard focus back on that row's delete button.
+  const refocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (confirming !== null || !refocus.current) return;
+    document.getElementById(refocus.current)?.focus();
+    refocus.current = null;
+  }, [confirming]);
+  const keep = (id: string) => {
+    refocus.current = `delete-${id}`;
+    setConfirming(null);
+  };
   const [adding, setAdding] = useState<{ key: number; medicine?: CatalogueMedicine } | null>(null);
   // Each list load gets a number; an answer that isn't the latest is dropped.
   const loadSeq = useRef(0);
@@ -285,7 +296,19 @@ function Board({ pharmacy, session }: { pharmacy: OwnedPharmacy; session: Sessio
     }
   };
 
-  const openAdd = (medicine?: CatalogueMedicine) => setAdding((prev) => ({ key: (prev?.key ?? 0) + 1, medicine }));
+  // The add dialog leaves the page as soon as it closes, so Radix can't give the focus back: do it here.
+  const addOpener = useRef<HTMLElement | null>(null);
+  const openAdd = (medicine?: CatalogueMedicine) => {
+    addOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setAdding((prev) => ({ key: (prev?.key ?? 0) + 1, medicine }));
+  };
+  useEffect(() => {
+    const opener = addOpener.current;
+    if (adding !== null || !opener) return;
+    addOpener.current = null;
+    // Opened from the scan dialog, the opener has gone with it: then the focus stays where Radix leaves it.
+    if (opener.isConnected) opener.focus();
+  }, [adding]);
 
   const batches = load.status === "ready" ? load.batches : [];
   // Whole calendar days in Algiers (UTC+1, no summer time): a batch expiring tomorrow is "1 d", today "0 d".
@@ -485,12 +508,13 @@ function Board({ pharmacy, session }: { pharmacy: OwnedPharmacy; session: Sessio
                     <td className="px-5 py-3 font-mono text-xs text-muted">{nowMs === null ? "–" : agoText(t, minutesSince(s.updated_at, nowMs))}</td>
                     <td className="px-5 py-3 text-end">
                       {confirming === s.id ? (
-                        <span className="inline-flex items-center gap-2 text-xs">
+                        <span className="inline-flex items-center gap-2 text-xs" onKeyDown={(e) => e.key === "Escape" && keep(s.id)}>
                           <span className="text-muted">{t("dash.deleteConfirm")}</span>
                           <button type="button" onClick={() => void remove(s)} disabled={rowBusy} className="h-8 rounded-lg bg-danger px-2.5 font-medium text-white disabled:opacity-50">
                             {t("dash.deleteYes")}
                           </button>
-                          <button type="button" onClick={() => setConfirming(null)} className="h-8 rounded-lg px-2 font-medium text-muted hover:text-ink">
+                          {/* Focus lands on the safe answer, so a stray Enter doesn't delete. */}
+                          <button type="button" autoFocus onClick={() => keep(s.id)} className="h-8 rounded-lg px-2 font-medium text-muted hover:text-ink">
                             {t("common.cancel")}
                           </button>
                         </span>
@@ -498,7 +522,7 @@ function Board({ pharmacy, session }: { pharmacy: OwnedPharmacy; session: Sessio
                         <span className="inline-flex items-center gap-1.5">
                           {/* Low or out: send the patient to a colleague who has it. */}
                           {s.stock_status !== "in_stock" && <ReferDialog from={pharmacy} medicine={{ id: s.medicine_id, commercial_name: s.medicine_name, strength: s.strength }} />}
-                          <button type="button" onClick={() => setConfirming(s.id)} disabled={rowBusy} aria-label={t("dash.stopListing", { name })} className="grid size-9 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-30">
+                          <button type="button" id={`delete-${s.id}`} onClick={() => setConfirming(s.id)} disabled={rowBusy} aria-label={t("dash.stopListing", { name })} className="grid size-9 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-30">
                             <Trash2 className="size-4" />
                           </button>
                         </span>
