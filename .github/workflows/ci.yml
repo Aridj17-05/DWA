@@ -2,8 +2,8 @@
 #
 # apps/frontend and apps/backend are separate npm projects (no workspaces),
 # each with its own package-lock.json, so each job installs only its own app.
-# The backend does not import the root database/ package, so the root
-# lockfile is not installed here.
+# The backend does not import the root database/ package; only the E2E job
+# installs the root lockfile, to run the migrations and the seed.
 #
 # Branch protection: require the checks named "Frontend", "Backend" and "E2E".
 # Renaming a job below changes its check name and breaks that rule.
@@ -87,16 +87,42 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-  # Playwright smoke test against the production build. Playwright builds and
-  # starts the site itself (webServer in playwright.config.ts). No backend or
-  # database runs here: the home page makes no API call.
+  # Playwright against the production build of the site, the real API and a
+  # throwaway PostGIS database that exists only for this job. Nothing is
+  # mocked and no shared or production data is touched: the database starts
+  # empty, gets the migrations and the seed, and is deleted with the runner.
+  # Playwright builds and starts the site itself (webServer in
+  # playwright.config.ts); E2E_API_URL makes it point the site at the API and
+  # turns on the tests that need one.
   e2e:
     name: E2E
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: apps/frontend
+    timeout-minutes: 25
+    services:
+      db:
+        image: postgis/postgis:16-3.5
+        env:
+          # A local container that lives as long as this job: not a secret.
+          POSTGRES_USER: dwa
+          POSTGRES_PASSWORD: dwa-ci
+          POSTGRES_DB: dwa
+        ports:
+          - 5432:5432
+        # -h 127.0.0.1: on first boot the image sets PostGIS up on a temporary
+        # server that listens on a socket only, and a socket check passes
+        # before the real server accepts connections.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U dwa -d dwa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # sslmode=disable: the container speaks plain TCP. database/client.ts
+      # asks for SSL, and the URL's sslmode overrides that.
+      DATABASE_URL: postgres://dwa:dwa-ci@localhost:5432/dwa?sslmode=disable
+      DATABASE_SSL: "false" # the API's own pool (apps/backend/src/db.ts)
+      E2E_API_URL: http://localhost:4000
+      NEXT_TELEMETRY_DISABLED: 1
     steps:
       - uses: actions/checkout@v7
         with:
@@ -106,18 +132,51 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: apps/frontend/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            apps/backend/package-lock.json
+            apps/frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          npm ci --prefix apps/backend
+          npm ci --prefix apps/frontend
 
       - name: Install Chromium
+        working-directory: apps/frontend
         run: npx playwright install --with-deps chromium
 
-      - name: End-to-end tests (the stock tests need an API and are skipped here)
-        run: npm run test:e2e
+      - name: Migrate and seed the database
+        run: |
+          npm run db:migrate
+          npm run db:seed
+
+      # SESSION_SECRET and FILES_SECRET are left unset: outside production the
+      # API makes random ones for the run, which is all a test run needs.
+      # CHARGILY_SECRET_KEY unset = demo payments, no call to Chargily.
+      - name: Start the API
+        working-directory: apps/backend
         env:
-          NEXT_TELEMETRY_DISABLED: 1
+          PORT: 4000
+          FRONTEND_URL: http://localhost:3000 # the site Playwright serves
+        run: |
+          nohup npm start > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 60); do
+            # /pharmacies reads the database, so a 200 means the API can reach it
+            if curl -fsS -o /dev/null "$E2E_API_URL/pharmacies?limit=1"; then
+              echo "API is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "The API did not answer within 60 s"
+          cat "$RUNNER_TEMP/api.log"
+          exit 1
+
+      - name: End-to-end tests
+        working-directory: apps/frontend
+        run: npm run test:e2e
 
       # The HTML report, plus screenshots, videos and traces of failed tests.
       - name: Upload Playwright report
@@ -128,5 +187,15 @@ jobs:
           path: |
             apps/frontend/playwright-report/
             apps/frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # What the API printed, to tell a site bug from an API or database one.
+      - name: Upload API log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: api-log
+          path: ${{ runner.temp }}/api.log
           retention-days: 7
           if-no-files-found: ignore
