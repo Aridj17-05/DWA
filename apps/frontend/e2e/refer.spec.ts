@@ -41,6 +41,7 @@ test.describe("refer a patient to a colleague, on the real backend", () => {
   let b: Signed; // a few hundred metres away, has it
   let medicineId = "";
   let bBatchId = "";
+  let aRestockId = "";
 
   test.beforeAll(async () => {
     a = await signUp("a", { lat: 36.7213, lng: 3.187 }, null);
@@ -57,6 +58,11 @@ test.describe("refer a patient to a colleague, on the real backend", () => {
   });
 
   test.afterAll(async () => {
+    // Empty the boxes this run put on the shelf. Every run signs up its pharmacies at the
+    // same spot, and the dialog lists only the 5 nearest: stock left behind by earlier
+    // runs on a reused database would push this run's colleague out of the list.
+    if (b && bBatchId) await b.api.patch(`/stock/${bBatchId}`, { data: { total_quantity: 0 } }).catch(() => undefined);
+    if (a && aRestockId) await a.api.patch(`/stock/${aRestockId}`, { data: { total_quantity: 0 } }).catch(() => undefined);
     await a?.api.dispose();
     await b?.api.dispose();
   });
@@ -109,6 +115,7 @@ test.describe("refer a patient to a colleague, on the real backend", () => {
       data: { medicine_id: medicineId, batch_barcode: `E2E-REF-A2-${run}`, expiry_date: algiersDate(300), total_quantity: 50 },
     });
     expect(restock.status(), await restock.text()).toBe(201);
+    aRestockId = (await restock.json()).id;
     await signIn(page);
     const row = page.getByRole("row").filter({ hasText: `E2E-REF-A2-${run}` });
     await expect(row).toBeVisible();

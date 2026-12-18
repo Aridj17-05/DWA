@@ -34,8 +34,10 @@ export function ReferDialog({ from, medicine }: { from: From; medicine: Medicine
         setCopied(null);
       }}
     >
-      <Dialog.Trigger className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-green ring-1 ring-line hover:bg-green-soft" aria-label={t("ref.buttonLabel", { name: medName(medicine) })}>
+      {/* The name starts with the visible word, so a voice-control user can say it (WCAG 2.5.3); screen readers also hear which medicine. */}
+      <Dialog.Trigger className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-green ring-1 ring-line hover:bg-green-soft">
         <Users className="size-3.5" aria-hidden /> {t("ref.button")}
+        <span className="sr-only">: {t("ref.buttonLabel", { name: medName(medicine) })}</span>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="cmd-overlay fixed inset-0 z-50 bg-ink/30 backdrop-blur-[2px]" />

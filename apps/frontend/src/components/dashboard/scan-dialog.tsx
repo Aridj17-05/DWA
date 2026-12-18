@@ -261,8 +261,11 @@ export function ScanDialog({
                         <span className="block text-xs text-muted">
                           {dciText(m)}
                           {m.barcode_ean ? (
-                            <span className="ms-1 font-mono" dir="ltr">
-                              · {m.barcode_ean}
+                            <span className="ms-1">
+                              · {/* the dot stays between name and barcode in Arabic too */}
+                              <span className="font-mono" dir="ltr">
+                                {m.barcode_ean}
+                              </span>
                             </span>
                           ) : null}
                         </span>
