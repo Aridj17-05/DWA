@@ -1,30 +1,48 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { CreditCard, FlaskConical, Loader2, Lock } from "lucide-react";
-import { settleDemoPayment } from "@/lib/db/api";
+import { getPayment, settleDemoPayment } from "@/lib/api";
+import { errorText } from "@/lib/error-text";
 import { fmtPrice } from "@/lib/format";
-import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/locale";
+import { useApi } from "@/lib/use-api";
 import { isUuid } from "@/lib/uuid";
-
-const LABEL: Record<string, MessageKey> = { reservation_deposit: "pay.deposit" };
+import { ErrorPanel, Skeleton } from "./states";
 
 /*
- * Stand-in for the hosted payment page while no Chargily key is configured.
- * Clearly marked as a test: it takes no card data and moves no money. Paying
- * here settles the payments row the way the Chargily webhook will
- * (webhook_verified stays false, so the UI still says "not verified").
+ * Stand-in for the hosted payment page while the backend has no Chargily key:
+ * the API's demo provider sends the patient here (GET /payments/:id and
+ * POST /payments/:id/demo-settle are the only calls). It takes no card data and
+ * moves no money. The amount shown is the one the server stored for this
+ * payment, never one from the link. "Paying" settles the payment the way the
+ * Chargily webhook would, except webhook_verified stays false, so the
+ * reservation page still says it is unverified.
  */
-export function DemoPay({ purpose, reservationId, paymentId, amount }: { purpose: string; reservationId: string; paymentId: string; amount: number }) {
+export function DemoPay({ reservationId, paymentId }: { reservationId: string; paymentId: string }) {
   const { t } = useT();
   const router = useRouter();
   const [method, setMethod] = useState<"edahabia" | "cib">("edahabia");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const valid = !!LABEL[purpose] && amount > 0 && isUuid(reservationId) && isUuid(paymentId);
+  const valid = isUuid(reservationId) && isUuid(paymentId);
+  const load = useCallback((signal: AbortSignal) => getPayment(paymentId, signal), [paymentId]);
+  const payment = useApi(valid ? load : null);
+
   const back = (outcome: "returned" | "cancelled") => router.push(`/reservation/${reservationId}?checkout=${outcome}`);
+  const settle = async (outcome: "paid" | "failed") => {
+    setBusy(true);
+    setError(null);
+    try {
+      await settleDemoPayment(paymentId, outcome);
+      back(outcome === "paid" ? "returned" : "cancelled");
+    } catch (err) {
+      setBusy(false);
+      setError(errorText(t, err));
+    }
+  };
 
   return (
     <section className="dusk-band min-h-[80vh]">
@@ -39,10 +57,21 @@ export function DemoPay({ purpose, reservationId, paymentId, amount }: { purpose
         <div className="surface mt-5 rounded-card p-6 text-ink">
           {!valid ? (
             <h1 className="text-muted">{t("pay.incomplete")}</h1>
+          ) : payment.status === "loading" || payment.status === "idle" ? (
+            <Skeleton variant="card" />
+          ) : payment.status === "error" ? (
+            <ErrorPanel error={payment.error} onRetry={payment.reload} />
+          ) : payment.data.status !== "pending" ? (
+            <>
+              <h1 className="text-muted">{t("pay.alreadyDone")}</h1>
+              <button type="button" onClick={() => back("returned")} className="mt-4 text-sm font-medium text-green underline underline-offset-4">
+                {t("pay.backToReservation")}
+              </button>
+            </>
           ) : (
             <>
-              <h1 className="text-sm text-muted">{t(LABEL[purpose])}</h1>
-              <p className="mt-1 font-mono text-4xl font-medium nums">{fmtPrice(amount)}</p>
+              <h1 className="text-sm text-muted">{t("pay.deposit")}</h1>
+              <p className="mt-1 font-mono text-4xl font-medium nums">{fmtPrice(Number(payment.data.amount_dzd))}</p>
               <p className="mt-1 truncate font-mono text-xs text-muted">{t("pay.ref", { ref: paymentId })}</p>
 
               <fieldset className="mt-6">
@@ -61,32 +90,21 @@ export function DemoPay({ purpose, reservationId, paymentId, amount }: { purpose
                 </div>
               </fieldset>
 
+              {error && (
+                <p role="alert" className="mt-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                  {error}
+                </p>
+              )}
               <button
                 type="button"
                 disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await settleDemoPayment(paymentId, true);
-                  } catch {}
-                  setTimeout(() => back("returned"), 800);
-                }}
+                onClick={() => settle("paid")}
                 className="mt-6 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-green font-medium text-white hover:bg-green-700 disabled:opacity-70"
               >
                 {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Lock className="size-4" aria-hidden />}
-                {busy ? t("pay.processing") : t("pay.pay", { price: fmtPrice(amount) })}
+                {busy ? t("pay.processing") : t("pay.pay", { price: fmtPrice(Number(payment.data.amount_dzd)) })}
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  try {
-                    await settleDemoPayment(paymentId, false);
-                  } catch {}
-                  back("cancelled");
-                }}
-                className="mt-3 w-full text-center text-sm text-muted hover:text-ink"
-              >
+              <button type="button" disabled={busy} onClick={() => settle("failed")} className="mt-3 w-full text-center text-sm text-muted hover:text-ink">
                 {t("common.cancel")}
               </button>
             </>

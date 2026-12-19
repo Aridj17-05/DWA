@@ -1,14 +1,35 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { Check, Clock, FlaskConical, Loader2, MapPin, Phone, ShieldCheck, Star, Store, X } from "lucide-react";
-import { DEPOSIT_DZD, closeReservation, depositPayment, errorKey, ratePharmacy, startDepositCheckout, sweepExpiredReservations, useTables, writeErrorText } from "@/lib/db/api";
-import type { ReservationStatus } from "@/lib/db/schema";
+import { useCallback, useState } from "react";
+import { Check, Clock, Loader2, MapPin, Phone, ShieldCheck, Star, Store, X } from "lucide-react";
+import {
+  apiErrorKey,
+  cancelReservation,
+  getPayment,
+  getReservation,
+  getReservationRating,
+  rateReservation,
+  startCheckout,
+  type Payment,
+  type ReservationDetails,
+  type ReservationStatus,
+} from "@/lib/api";
+import { DEPOSIT_DZD } from "@/lib/constants";
+import { errorText } from "@/lib/error-text";
 import { fmtPrice, medName, strengthText } from "@/lib/format";
+import { rememberDeposit, useGuest } from "@/lib/guest";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/locale";
-import { useNow } from "@/lib/use-now";
+import { localPhone, normalizePhone, validPhone } from "@/lib/phone";
+import { useApi, usePolled } from "@/lib/use-api";
+import { ErrorPanel, Skeleton } from "./states";
+
+const isOpenReservation = (r: ReservationDetails) => r.status === "pending_payment" || r.status === "confirmed_held" || r.status === "ready_for_pickup";
+
+/** How often the page asks the server again while the reservation is open, and while a deposit is being confirmed. */
+const POLL_RESERVATION_MS = 10_000;
+const POLL_PAYMENT_MS = 3_000;
 
 const STEPS: { key: ReservationStatus; label: MessageKey }[] = [
   { key: "pending_payment", label: "rv.step.sent" },
@@ -29,39 +50,99 @@ export const STATUS_KEY: Record<ReservationStatus, MessageKey> = {
 export function ReservationView({ id, checkout }: { id: string; checkout: "returned" | "cancelled" | null }) {
   const { t, intl } = useT();
   const time = new Intl.DateTimeFormat(intl, { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Algiers" });
-  const db = useTables();
-  const now = useNow();
-  const r = db.reservations.find((x) => x.id === id);
+  const guest = useGuest();
+  const depositId = guest.deposits[id] ?? null;
+
+  // The deposit, looked up by the payment id this device was given when it started the checkout.
+  const loadPayment = useCallback((signal: AbortSignal) => getPayment(depositId!, signal), [depositId]);
+  const paymentState = usePolled(depositId ? loadPayment : null, POLL_PAYMENT_MS, (p) => p.status === "pending");
+  const payment: Payment | null = depositId && paymentState.status === "ready" ? paymentState.data : null;
+  const waitingForBank = payment?.status === "pending";
+
+  const loadReservation = useCallback((signal: AbortSignal) => getReservation(id, signal), [id]);
+  // Poll faster while the bank is confirming, so "Confirmed" shows as soon as the server has it.
+  const reservation = usePolled(loadReservation, waitingForBank ? POLL_PAYMENT_MS : POLL_RESERVATION_MS, isOpenReservation);
+
   const [paying, setPaying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [typedPhone, setTypedPhone] = useState("");
+  const [askPhone, setAskPhone] = useState(false);
 
-  // Holds past their deadline expire (the server runs fn_expire_due_reservations on a schedule).
-  useEffect(() => {
-    if (now) sweepExpiredReservations(now.getTime());
-  }, [now]);
+  // The phone this reservation was made with: the one this device remembers, or the one typed here.
+  const phone = validPhone(typedPhone) ? normalizePhone(typedPhone) : guest.phone;
+  const needPhoneField = askPhone || !guest.phone;
 
-  if (!r) {
+  if (reservation.status === "loading") {
     return (
-      <section className="mx-auto max-w-xl px-4 py-32 text-center sm:px-6">
-        <h1 className="font-display text-3xl font-semibold tracking-tight">{t("rv.notFound")}</h1>
-        <p className="mt-2 text-muted">{t("rv.notFoundHelp")}</p>
-        <Link href="/search" className="mt-6 inline-flex h-10 items-center rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700">
-          {t("rv.searchCta")}
-        </Link>
+      <section className="mx-auto max-w-4xl px-4 pt-32 pb-24 sm:px-6">
+        <Skeleton variant="card" count={2} />
+      </section>
+    );
+  }
+  if (reservation.status === "error") {
+    if (apiErrorKey(reservation.error) === "not_found") {
+      return (
+        <section className="mx-auto max-w-xl px-4 py-32 text-center sm:px-6">
+          <h1 className="font-display text-3xl font-semibold tracking-tight">{t("rv.notFound")}</h1>
+          <p className="mt-2 text-muted">{t("rv.notFoundHelp")}</p>
+          <Link href="/search" className="mt-6 inline-flex h-10 items-center rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700">
+            {t("rv.searchCta")}
+          </Link>
+        </section>
+      );
+    }
+    return (
+      <section className="mx-auto max-w-xl px-4 py-32 sm:px-6">
+        <ErrorPanel error={reservation.error} onRetry={reservation.reload} />
       </section>
     );
   }
 
-  const p = db.pharmacies.find((x) => x.id === r.pharmacy_id)!;
-  const batch = db.pharmacy_stock.find((s) => s.id === r.stock_id);
-  const m = db.medicines.find((x) => x.id === batch?.medicine_id);
-  const payment = depositPayment(db, r.id);
-  const rating = db.pharmacy_ratings.find((x) => x.reservation_id === r.id);
+  const r: ReservationDetails = reservation.data;
   const stepIndex = STEPS.findIndex((s) => s.key === r.status);
   const ended = r.status === "cancelled" || r.status === "expired";
   const open = !ended && r.status !== "completed";
-  const unit = batch?.price_dzd ?? null;
-  const total = unit === null ? null : unit * r.quantity - (payment?.status === "paid" ? DEPOSIT_DZD : 0);
+  const depositPaid = payment?.status === "paid" ? Number(payment.amount_dzd) : 0;
+  const unit = r.price_dzd === null ? null : Number(r.price_dzd);
+  const total = unit === null ? null : unit * r.quantity - depositPaid;
+
+  const needPhone = () => {
+    setAskPhone(true);
+    setError(t(typedPhone || guest.phone ? "rv.phoneWrong" : "rv.phoneNeeded"));
+  };
+
+  const pay = async () => {
+    if (!phone) return needPhone();
+    setPaying(true);
+    setError(null);
+    try {
+      const result = await startCheckout(r.id, phone);
+      rememberDeposit(r.id, result.payment_id);
+      window.location.assign(result.checkout_url);
+    } catch (err) {
+      setPaying(false);
+      const code = apiErrorKey(err);
+      if (code === "not_found") return needPhone();
+      if (code === "already_paid") return reservation.reload();
+      setError(code === "not_payable" ? t("rv.notPayable") : code === "network_error" ? errorText(t, err) : t("rv.payError"));
+    }
+  };
+
+  const cancel = async () => {
+    if (!phone) return needPhone();
+    setCancelling(true);
+    setError(null);
+    try {
+      await cancelReservation(r.id, phone);
+      reservation.reload();
+    } catch (err) {
+      if (apiErrorKey(err) === "not_found") needPhone();
+      else setError(errorText(t, err));
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   return (
     <>
@@ -69,7 +150,7 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
         <div className="mx-auto max-w-4xl px-4 pt-28 pb-10 sm:px-6">
           <p className="text-sm text-dusk-muted">{t("rv.code")}</p>
           <p dir="ltr" className="mt-1 text-start font-mono text-5xl font-semibold tracking-[0.2em] text-dusk-mint sm:text-6xl">{r.pickup_code ?? "––––––"}</p>
-          <p className="mt-3 text-dusk-muted">{t("rv.giveCode", { name: p.name })}</p>
+          <p className="mt-3 text-dusk-muted">{t("rv.giveCode", { name: r.pharmacy_name })}</p>
           <p className="mt-1 text-xs text-dusk-muted">{t("rv.keepLink")}</p>
         </div>
       </section>
@@ -106,27 +187,26 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
             </ol>
           )}
 
-          {r.status === "pending_payment" && (
-            <p className="mt-6 flex items-start gap-2 rounded-xl bg-paper p-4 text-sm text-muted">
-              <FlaskConical className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <span>
-                {t("rv.demo")}{" "}
-                <Link href="/login" target="_blank" className="font-medium text-green underline underline-offset-4">
-                  {t("rv.demoLink")}
-                </Link>
-              </span>
-            </p>
+          {r.status === "completed" && <RateBox reservationId={r.id} pharmacyName={r.pharmacy_name} phone={phone} />}
+
+          {open && needPhoneField && (
+            <label className="mt-6 block">
+              <span className="text-sm font-medium">{t("rv.phoneLabel")}</span>
+              <input
+                type="tel"
+                autoComplete="tel"
+                dir="ltr"
+                value={typedPhone}
+                onChange={(e) => setTypedPhone(e.target.value)}
+                placeholder={localPhone(guest.phone) || t("common.phonePh")}
+                className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none placeholder:text-muted/70 focus:ring-2 focus:ring-green"
+              />
+            </label>
           )}
 
-          {r.status === "completed" && <RateBox reservationId={r.id} pharmacyName={p.name} rated={rating?.rating ?? null} />}
-
           {open && (
-            <button
-              type="button"
-              onClick={() => closeReservation(r.id, "cancelled").catch((err) => setError(writeErrorText(t, err)))}
-              className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-danger"
-            >
-              <X className="size-4" aria-hidden /> {t("rv.cancel")}
+            <button type="button" onClick={cancel} disabled={cancelling} className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-danger disabled:opacity-60">
+              {cancelling ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <X className="size-4" aria-hidden />} {t("rv.cancel")}
             </button>
           )}
           {error && (
@@ -138,20 +218,18 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
 
         <div className="space-y-4">
           <div className="surface rounded-card p-5 text-sm">
-            {m && (
-              <p className="font-semibold">
-                {r.quantity} × {medName(m)} <span className="font-mono text-xs text-muted">{strengthText(m.strength)}</span>
-              </p>
-            )}
+            <p className="font-semibold">
+              {r.quantity} × {medName({ commercial_name: r.medicine_name })} <span className="font-mono text-xs text-muted">{strengthText(r.medicine_strength)}</span>
+            </p>
             <dl className="mt-4 space-y-2.5">
-              <Row icon={<Store className="size-4" />} label={p.name} />
-              <Row icon={<MapPin className="size-4" />} label={`${p.address}, ${p.commune}`} />
-              {p.phone && (
+              <Row icon={<Store className="size-4" />} label={r.pharmacy_name} />
+              <Row icon={<MapPin className="size-4" />} label={r.pharmacy_address} />
+              {r.pharmacy_phone && (
                 <Row
                   icon={<Phone className="size-4" />}
                   label={
-                    <a href={`tel:${p.phone.replace(/\s/g, "")}`} dir="ltr" className="font-mono underline decoration-line underline-offset-4 hover:decoration-green">
-                      {p.phone}
+                    <a href={`tel:${r.pharmacy_phone.replace(/\s/g, "")}`} dir="ltr" className="font-mono underline decoration-line underline-offset-4 hover:decoration-green">
+                      {r.pharmacy_phone}
                     </a>
                   }
                 />
@@ -163,7 +241,6 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
                 <span className="font-mono text-lg font-medium nums">{fmtPrice(total)}</span>
               </div>
             )}
-            {m?.is_prescription_only && <p className="mt-3 rounded-lg bg-amber-soft px-3 py-2 text-xs text-amber-ink">{t("rv.bringRx")}</p>}
           </div>
 
           <div className="surface rounded-card p-5 text-sm">
@@ -174,31 +251,24 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
               <p className="mt-2 text-muted">{t("rv.noDeposit")}</p>
             ) : payment?.status === "paid" ? (
               <>
-                <p className="mt-2 text-green">{t("rv.paid", { price: fmtPrice(payment.amount_dzd) })}</p>
+                <p className="mt-2 text-green">{t("rv.paid", { price: fmtPrice(Number(payment.amount_dzd)) })}</p>
                 {!payment.webhook_verified && <p className="mt-1 text-xs text-muted">{t("rv.unverified")}</p>}
               </>
+            ) : payment?.status === "refunded" ? (
+              <p className="mt-2 text-muted">{t("rv.refunded")}</p>
             ) : !open ? (
               <p className="mt-2 text-muted">{t("rv.depositClosed")}</p>
             ) : (
               <>
                 <p className="mt-2 text-muted">
-                  {payment?.status === "pending" && checkout === "returned"
+                  {waitingForBank || (checkout === "returned" && !payment)
                     ? t("rv.confirming")
                     : `${payment?.status === "failed" || checkout === "cancelled" ? `${t("rv.failed")} ` : ""}${t("rv.depositHelp", { price: fmtPrice(DEPOSIT_DZD) })}`}
                 </p>
                 <button
                   type="button"
                   disabled={paying}
-                  onClick={async () => {
-                    setPaying(true);
-                    setError(null);
-                    try {
-                      await startDepositCheckout(r.id);
-                    } catch (err) {
-                      setPaying(false);
-                      setError(["storage_full", "storage_unavailable"].includes(errorKey(err)) ? writeErrorText(t, err) : t("rv.payError"));
-                    }
-                  }}
+                  onClick={pay}
                   className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl bg-ink px-4 font-medium text-paper hover:bg-ink/90 disabled:opacity-60"
                 >
                   {paying && <Loader2 className="size-4 animate-spin" aria-hidden />}
@@ -217,12 +287,21 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
   );
 }
 
-/* pharmacy_ratings: once, after the reservation is completed. */
-function RateBox({ reservationId, pharmacyName, rated }: { reservationId: string; pharmacyName: string; rated: number | null }) {
+/* Once, after pickup (POST /reservations/:id/rating). The phone proves the rating is the patient's own. */
+function RateBox({ reservationId, pharmacyName, phone }: { reservationId: string; pharmacyName: string; phone: string | null }) {
   const { t } = useT();
   const [stars, setStars] = useState<number>(0);
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [given, setGiven] = useState<number | null>(null);
+
+  // A rating given earlier (GET answers not_found while there is none).
+  const loadRating = useCallback((signal: AbortSignal) => getReservationRating(reservationId, phone!, signal).then((x) => x.rating, (e: unknown) => (apiErrorKey(e) === "not_found" ? null : Promise.reject(e))), [reservationId, phone]);
+  const earlier = useApi(phone ? loadRating : null);
+  const rated = given ?? (earlier.status === "ready" ? earlier.data : null);
+
+  if (earlier.status === "loading") return null;
   if (rated) {
     return (
       <div className="mt-6 rounded-xl bg-paper p-4">
@@ -235,16 +314,23 @@ function RateBox({ reservationId, pharmacyName, rated }: { reservationId: string
       </div>
     );
   }
+  if (!phone) return null;
   return (
     <form
       className="mt-6 rounded-xl bg-paper p-4"
       onSubmit={async (e) => {
         e.preventDefault();
         if (!stars) return setError(t("rv.pickStars"));
+        setBusy(true);
+        setError(null);
         try {
-          await ratePharmacy(reservationId, stars as 1 | 2 | 3 | 4 | 5, comment);
+          await rateReservation(reservationId, { phone, rating: stars, comment: comment.trim() || undefined });
+          setGiven(stars);
         } catch (err) {
-          setError(writeErrorText(t, err));
+          if (apiErrorKey(err) === "already_rated") earlier.reload();
+          else setError(errorText(t, err));
+        } finally {
+          setBusy(false);
         }
       }}
     >
@@ -273,7 +359,7 @@ function RateBox({ reservationId, pharmacyName, rated }: { reservationId: string
           {error}
         </p>
       )}
-      <button type="submit" className="mt-2 h-9 rounded-lg bg-green px-3 text-sm font-medium text-white hover:bg-green-700">
+      <button type="submit" disabled={busy} className="mt-2 h-9 rounded-lg bg-green px-3 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-60">
         {t("rv.rateSend")}
       </button>
     </form>

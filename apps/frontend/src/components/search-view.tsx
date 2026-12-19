@@ -3,12 +3,12 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { LocateFixed, Search, SearchX, Loader2 } from "lucide-react";
-import { logSearch, maxReservable, useTables } from "@/lib/db/api";
-import type { MedicineRow, SearchResultItem } from "@/lib/db/schema";
-import { distanceMeters, exactGenerics, hasStock, isOpenAt, lastUpdated, matchMedicines, pharmacyDirectory, ratingCount, searchAvailability } from "@/lib/db/views";
-import { DEFAULT_ORIGIN, DEFAULT_WILAYA, dciText, fmtPriceRange, formText, medLabel, medName, pinStatus, strengthText } from "@/lib/format";
+import { useCallback, useMemo, useState } from "react";
+import { LocateFixed, Loader2, Search, SearchX } from "lucide-react";
+import { listPharmacies, searchMedicines, type MatchedMedicine, type PublicPharmacy, type SearchResultItem } from "@/lib/api";
+import { DEFAULT_ORIGIN, dciText, fmtPriceRange, formText, medLabel, medName, pinStatus, strengthText } from "@/lib/format";
+import { isOpenAt } from "@/lib/hours";
+import { useApi } from "@/lib/use-api";
 import { useNow } from "@/lib/use-now";
 import { useT } from "@/lib/locale";
 import { ChifaBadge } from "./pharmacy-meta";
@@ -16,6 +16,7 @@ import { NotifyMe } from "./notify-me";
 import { RefillBanner } from "./reminders";
 import { ResultRow, type ResultRowData } from "./result-row";
 import type { MapPoint } from "./pharmacy-map";
+import { ErrorPanel, Skeleton } from "./states";
 
 const PharmacyMap = dynamic(() => import("./pharmacy-map"), {
   ssr: false,
@@ -23,12 +24,36 @@ const PharmacyMap = dynamic(() => import("./pharmacy-map"), {
 });
 
 type Filters = { stocked: boolean; open: boolean; garde: boolean; chifa: boolean };
-const RADIUS_METERS = 50_000;
+/** Rows asked from the API per page; "Show more" asks for the next page. */
+const PAGE = 50;
+/** Around the visitor's own position the search stays local; around the city centre nothing is cut off. */
+const RADIUS_MINE = 50_000;
+const RADIUS_WIDE = 500_000;
+
+const hasStock = (r: SearchResultItem) => r.stock_status !== "out_of_stock" && r.total_available > 0;
+
+/** The pharmacy columns a search row carries, for when the pharmacy list could not be read. */
+const pharmacyOf = (r: SearchResultItem): PublicPharmacy => ({
+  id: r.pharmacy_id,
+  name: r.pharmacy_name,
+  wilaya: r.wilaya,
+  commune: r.commune,
+  address: r.address,
+  phone: r.phone,
+  location: r.location,
+  opening_hours: {},
+  rating_avg: r.rating_avg,
+  rating_count: 0,
+  is_pro_active: r.is_pro_active,
+  is_on_duty_now: r.is_on_duty_now,
+  next_shift: null,
+});
+
+type MoreRows = { key: string; items: SearchResultItem[]; lastPageFull: boolean; loading: boolean; failed: boolean };
 
 export function SearchView({ q, initial }: { q: string; initial: Filters }) {
   const { t } = useT();
   const router = useRouter();
-  const db = useTables();
   const now = useNow();
   const nowMs = now?.getTime() ?? null;
   const [draft, setDraft] = useState(q);
@@ -36,10 +61,7 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
   const [origin, setOrigin] = useState<{ lat: number; lng: number; mine: boolean }>({ ...DEFAULT_ORIGIN, mine: false });
   const [locating, setLocating] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
-
-  const matches = useMemo(() => matchMedicines(db, q), [db, q]);
   const [pickedId, setPickedId] = useState<string | null>(null);
-  const med: MedicineRow | undefined = matches.find((m) => m.id === pickedId) ?? matches[0];
 
   // Filters live in the URL so a result can be shared or reloaded as-is.
   const sync = (next: Filters, query = q) => {
@@ -53,51 +75,75 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
     router.replace(`/search${sp.size ? `?${sp}` : ""}`, { scroll: false });
   };
 
-  const clock = nowMs ?? 0;
-  const directory = useMemo(() => pharmacyDirectory(db, nowMs), [db, nowMs]);
-  const geo = { latitude: origin.lat, longitude: origin.lng, radiusMeters: RADIUS_METERS };
+  // ── GET /search: stock, CHIFA and "de garde" are decided by the server ─────
+  const searchParams = useMemo(
+    () => ({
+      q,
+      lat: origin.lat,
+      lng: origin.lng,
+      radius_m: origin.mine ? RADIUS_MINE : RADIUS_WIDE,
+      in_stock: filters.stocked || undefined,
+      on_duty: filters.garde || undefined,
+      chifa: filters.chifa || undefined,
+    }),
+    [q, origin, filters.stocked, filters.garde, filters.chifa],
+  );
+  const loadSearch = useCallback((signal: AbortSignal) => searchMedicines({ ...searchParams, limit: PAGE }, signal), [searchParams]);
+  const search = useApi(q ? loadSearch : null);
 
-  // Every pharmacy carrying the medicine, before filters: drives the headline count and the equivalents fallback.
-  const all: SearchResultItem[] = useMemo(() => (med ? searchAvailability(db, clock, { medicineIds: [med.id], ...geo }) : []), [db, clock, med, origin]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Later pages. They belong to one set of search parameters and are dropped when those change.
+  const searchKey = JSON.stringify(searchParams);
+  const [more, setMore] = useState<MoreRows | null>(null);
+  const extra = more && more.key === searchKey ? more : null;
+  const firstPage = search.status === "ready" ? search.data.results : null;
+  const hasMore = firstPage !== null && (extra ? extra.lastPageFull : firstPage.length >= PAGE);
+
+  const loadMore = async () => {
+    if (search.status !== "ready") return;
+    const base: MoreRows = extra ?? { key: searchKey, items: [], lastPageFull: true, loading: false, failed: false };
+    setMore({ ...base, loading: true, failed: false });
+    try {
+      const page = await searchMedicines({ ...searchParams, limit: PAGE, offset: search.data.results.length + base.items.length });
+      setMore({ key: searchKey, items: [...base.items, ...page.results], lastPageFull: page.results.length >= PAGE, loading: false, failed: false });
+    } catch {
+      setMore({ ...base, loading: false, failed: true });
+    }
+  };
+
+  // ── GET /pharmacies: opening hours and review counts, which search rows do not carry ─
+  const dutyOnly = !q && filters.garde;
+  const loadDirectory = useCallback(
+    (signal: AbortSignal) => listPharmacies({ lat: origin.lat, lng: origin.lng, on_duty: dutyOnly || undefined, limit: 200 }, signal),
+    [origin.lat, origin.lng, dutyOnly],
+  );
+  const directory = useApi(loadDirectory);
+  const directoryData = directory.status === "ready" ? directory.data : null;
+  const directoryList = useMemo<PublicPharmacy[]>(() => directoryData ?? [], [directoryData]);
+  const directoryById = useMemo(() => new Map(directoryList.map((p) => [p.id, p])), [directoryList]);
+
+  const response = search.status === "ready" ? search.data : null;
+  const matches: MatchedMedicine[] = response?.matched_medicines ?? [];
+  const med: MatchedMedicine | undefined = matches.find((m) => m.id === pickedId) ?? matches[0];
+  const usedEquivalents = response?.used_equivalents ?? false;
+
+  // Every row for the chosen medicine (or for its generics), before the "open now" filter.
+  const all: SearchResultItem[] = useMemo(() => {
+    if (!response || !med) return [];
+    const rows = [...response.results, ...(extra?.items ?? [])];
+    return usedEquivalents ? rows : rows.filter((r) => r.medicine_id === med.id);
+  }, [response, med, extra, usedEquivalents]);
   const stockedCount = all.filter(hasStock).length;
 
-  const rows: ResultRowData[] = useMemo(() => {
-    const open = (id: string) => {
-      const p = directory.find((d) => d.id === id)!;
-      return nowMs === null || p.is_on_duty_now || isOpenAt(p.opening_hours, nowMs) !== false;
-    };
-    if (med) {
-      return all
-        .filter((r) => (!filters.stocked || hasStock(r)) && (!filters.garde || r.isOnDutyNow) && (!filters.chifa || r.chifaReimbursable) && (!filters.open || open(r.pharmacyId)))
-        .map((r) => ({
-          pharmacy: directory.find((d) => d.id === r.pharmacyId)!,
-          ratingCount: ratingCount(db, r.pharmacyId),
-          distanceMeters: r.distanceMeters,
-          stock: r,
-          updatedAt: lastUpdated(db, r.pharmacyId, r.medicineId),
-          reservable: maxReservable(db, r.pharmacyId, r.medicineId),
-        }));
-    }
-    return directory
-      .filter((p) => (!filters.garde || p.is_on_duty_now) && (!filters.open || open(p.id)))
-      .map((p) => ({ pharmacy: p, ratingCount: ratingCount(db, p.id), distanceMeters: p.location ? distanceMeters(origin, p.location) : null }))
-      .sort((a, b) => (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity));
-  }, [db, med, all, directory, filters, nowMs, origin]);
+  const openNow = (p: PublicPharmacy) => nowMs === null || p.is_on_duty_now || isOpenAt(p.opening_hours, nowMs) !== false;
 
-  // search.ts logs every search into search_logs; the pharmacist's demand panel reads them back.
-  const logged = useRef<string | null>(null);
-  useEffect(() => {
-    if (!q || nowMs === null || logged.current === q) return;
-    logged.current = q;
-    logSearch({
-      raw_query: q,
-      medicine_id: med?.id ?? null,
-      wilaya: DEFAULT_WILAYA,
-      search_point: origin.mine ? { lat: origin.lat, lng: origin.lng } : null,
-      results_count: all.length,
-      found_in_stock: stockedCount > 0,
-    });
-  }, [q, nowMs, med, origin, all.length, stockedCount]);
+  const rows: ResultRowData[] = useMemo(() => {
+    if (q) {
+      return all
+        .map((r) => ({ pharmacy: directoryById.get(r.pharmacy_id) ?? pharmacyOf(r), distanceMeters: r.distance_meters, stock: r }))
+        .filter((r) => !filters.open || openNow(r.pharmacy));
+    }
+    return directoryList.filter((p) => !filters.open || openNow(p)).map((p) => ({ pharmacy: p, distanceMeters: p.distance_m ?? null }));
+  }, [q, all, directoryById, directoryList, filters.open, nowMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const points: MapPoint[] = rows
     .filter((r) => r.pharmacy.location)
@@ -106,9 +152,22 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
       name: r.pharmacy.name,
       lat: r.pharmacy.location!.lat,
       lng: r.pharmacy.location!.lng,
-      status: r.stock ? pinStatus(r.stock.stockStatus) : "none",
+      status: r.stock ? pinStatus(r.stock.stock_status) : "none",
       onDuty: r.pharmacy.is_on_duty_now,
     }));
+
+  // Generics somebody has in stock, with how many pharmacies each (only when the server fell back to them).
+  const alternatives = useMemo(() => {
+    if (!usedEquivalents) return [];
+    const byMedicine = new Map<string, { item: SearchResultItem; count: number }>();
+    for (const r of all) {
+      if (!hasStock(r)) continue;
+      const entry = byMedicine.get(r.medicine_id);
+      if (entry) entry.count += 1;
+      else byMedicine.set(r.medicine_id, { item: r, count: 1 });
+    }
+    return [...byMedicine.values()];
+  }, [all, usedEquivalents]);
 
   const locate = () => {
     if (!("geolocation" in navigator)) return;
@@ -123,7 +182,10 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
     );
   };
 
-  const priceSpan = med ? fmtPriceRange(minOf(all.map((r) => r.minPriceDzd)), maxOf(all.map((r) => r.maxPriceDzd))) : "";
+  const priceSpan = med ? fmtPriceRange(minOf(all.map((r) => r.min_price_dzd)), maxOf(all.map((r) => r.max_price_dzd))) : "";
+  const loading = q ? search.status === "loading" || search.status === "idle" : directory.status === "loading";
+  const failed = q ? (search.status === "error" ? search : null) : directory.status === "error" ? directory : null;
+  const totalPharmacies = directory.status === "ready" ? directory.data.length : all.length;
 
   return (
     <>
@@ -148,6 +210,7 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
               placeholder={t("search.placeholder")}
               autoComplete="off"
               spellCheck={false}
+              maxLength={200}
               className="h-11 min-w-0 flex-1 bg-transparent text-lg text-dusk-ink outline-none placeholder:text-dusk-muted"
             />
             <button type="submit" className="h-11 rounded-xl bg-dusk-mint px-5 font-semibold text-[#06241f] transition-colors duration-150 hover:bg-white">
@@ -156,10 +219,10 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
           </form>
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Toggle on={filters.stocked} disabled={!med} onClick={() => sync({ ...filters, stocked: !filters.stocked })}>{t("search.stocked")}</Toggle>
+            <Toggle on={filters.stocked} disabled={!q} onClick={() => sync({ ...filters, stocked: !filters.stocked })}>{t("search.stocked")}</Toggle>
             <Toggle on={filters.open} onClick={() => sync({ ...filters, open: !filters.open })}>{t("search.open")}</Toggle>
             <Toggle on={filters.garde} night onClick={() => sync({ ...filters, garde: !filters.garde })}>{t("search.garde")}</Toggle>
-            <Toggle on={filters.chifa} disabled={!med} onClick={() => sync({ ...filters, chifa: !filters.chifa })}>{t("search.chifa")}</Toggle>
+            <Toggle on={filters.chifa} disabled={!q} onClick={() => sync({ ...filters, chifa: !filters.chifa })}>{t("search.chifa")}</Toggle>
             <button
               type="button"
               onClick={locate}
@@ -184,9 +247,11 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
                   {med.chifa_reimbursable && <ChifaBadge />}
                 </p>
               </div>
-              <p className={`font-mono text-sm nums sm:ms-auto ${stockedCount ? "text-dusk-mint" : "text-dusk-coral"}`} aria-live="polite">
-                {t("search.have", { n: stockedCount, total: directory.length })}
-              </p>
+              {!usedEquivalents && (
+                <p className={`font-mono text-sm nums sm:ms-auto ${stockedCount ? "text-dusk-mint" : "text-dusk-coral"}`} aria-live="polite">
+                  {t("search.have", { n: stockedCount, total: totalPharmacies })}
+                </p>
+              )}
               {matches.length > 1 && (
                 <div className="flex w-full flex-wrap items-center gap-2 text-sm">
                   <span className="text-dusk-muted">{t("search.also")}</span>
@@ -208,14 +273,16 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
       </section>
 
       <div className="mx-auto max-w-6xl px-4 pt-8 pb-24 sm:px-6">
-        {q && !med ? (
+        {failed ? (
+          <ErrorPanel error={failed.error} onRetry={failed.reload} />
+        ) : q && response && !med ? (
           <NoMatch q={q} />
         ) : (
           <div className="grid gap-6 lg:grid-cols-[1.25fr_1fr]">
             <div>
               <RefillBanner />
-              {med && stockedCount === 0 && <Equivalents med={med} origin={origin} clock={clock} />}
-              {med && stockedCount > 0 && stockedCount <= 2 && (
+              {med && (usedEquivalents || stockedCount === 0) && <Equivalents med={med} alternatives={alternatives} usedEquivalents={usedEquivalents} />}
+              {med && stockedCount > 0 && stockedCount <= 2 && !usedEquivalents && (
                 <div className="mb-6 rounded-card bg-amber-soft p-5">
                   <p className="font-semibold text-amber-ink">
                     {stockedCount === 1 ? t("search.hard1", { name: medName(med) }) : t("search.hardN", { n: stockedCount, name: medName(med) })}
@@ -224,22 +291,43 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
                   <NotifyMe medicine={med} scarce />
                 </div>
               )}
-              {rows.length ? (
-                <ul className="surface divide-y divide-line/70 rounded-card p-1.5">
-                  {rows.map((r) => (
-                    <ResultRow
-                      key={r.pharmacy.id}
-                      row={r}
-                      open={nowMs === null ? null : isOpenAt(r.pharmacy.opening_hours, nowMs)}
-                      highlighted={hovered === r.pharmacy.id}
-                      onHover={setHovered}
-                      medicine={med}
-                    />
-                  ))}
-                </ul>
+              {loading ? (
+                <Skeleton variant="list" count={5} />
+              ) : rows.length ? (
+                <>
+                  <ul className="surface divide-y divide-line/70 rounded-card p-1.5">
+                    {rows.map((r) => (
+                      <ResultRow
+                        key={`${r.pharmacy.id}:${r.stock?.medicine_id ?? ""}`}
+                        row={r}
+                        open={nowMs === null ? null : isOpenAt(r.pharmacy.opening_hours, nowMs)}
+                        highlighted={hovered === r.pharmacy.id}
+                        onHover={setHovered}
+                      />
+                    ))}
+                  </ul>
+                  {q && hasMore && (
+                    <div className="mt-4 text-center">
+                      <button
+                        type="button"
+                        onClick={loadMore}
+                        disabled={extra?.loading}
+                        className="inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium ring-1 ring-line hover:bg-surface disabled:opacity-60"
+                      >
+                        {extra?.loading && <Loader2 className="size-4 animate-spin" aria-hidden />}
+                        {t("search.loadMore")}
+                      </button>
+                      {extra?.failed && (
+                        <p role="alert" className="mt-2 text-sm text-danger">
+                          {t("common.genericError")}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="rounded-card border border-dashed border-line px-6 py-14 text-center">
-                  <p className="font-semibold">{med && !all.length ? t("search.nobodyCarries", { name: medName(med) }) : t("search.noFit")}</p>
+                  <p className="font-semibold">{med && !all.length && !filters.stocked && !filters.garde && !filters.chifa ? t("search.nobodyCarries", { name: medName(med) }) : t("search.noFit")}</p>
                   {(filters.stocked || filters.open || filters.garde || filters.chifa) && (
                     <button type="button" onClick={() => sync({ stocked: false, open: false, garde: false, chifa: false })} className="mt-3 text-sm font-medium text-green underline underline-offset-4">
                       {t("search.clear")}
@@ -278,28 +366,27 @@ function Toggle({ on, night, disabled, onClick, children }: { on: boolean; night
   );
 }
 
-/* Nobody has it: offer its exact generics (medicine_equivalents) that someone has in stock. */
-function Equivalents({ med, origin, clock }: { med: MedicineRow; origin: { lat: number; lng: number }; clock: number }) {
+/* Nobody has it. When the server found exact generics (medicine_equivalents) that somebody has in stock, offer them. */
+function Equivalents({
+  med,
+  alternatives,
+  usedEquivalents,
+}: {
+  med: MatchedMedicine;
+  alternatives: { item: SearchResultItem; count: number }[];
+  usedEquivalents: boolean;
+}) {
   const { t } = useT();
-  const db = useTables();
-  const parentOf = exactGenerics(db, [med.id]);
-  const alts = [...parentOf.keys()]
-    .map((id) => {
-      const m = db.medicines.find((x) => x.id === id)!;
-      const count = searchAvailability(db, clock, { medicineIds: [id], latitude: origin.lat, longitude: origin.lng, radiusMeters: RADIUS_METERS, inStockOnly: true }).length;
-      return { m, count };
-    })
-    .filter((x) => x.count > 0);
   return (
     <div className="mb-6 rounded-card bg-amber-soft p-5">
       <p className="font-semibold text-amber-ink">{t("search.nobody", { name: medName(med) })}</p>
-      {alts.length ? (
+      {usedEquivalents && alternatives.length ? (
         <>
           <p className="mt-1 text-sm text-ink">{t("search.sameDci", { dci: dciText(med) })}</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            {alts.map(({ m, count }) => (
-              <Link key={m.id} href={`/search?q=${encodeURIComponent(medName(m))}`} className="rounded-full bg-surface px-3 py-1.5 text-sm ring-1 ring-line hover:ring-ink/30">
-                {medLabel(m)} <span className="font-mono text-xs text-green">· {t("search.nPharmacies", { n: count })}</span>
+            {alternatives.map(({ item, count }) => (
+              <Link key={item.medicine_id} href={`/search?q=${encodeURIComponent(medName(item))}`} className="rounded-full bg-surface px-3 py-1.5 text-sm ring-1 ring-line hover:ring-ink/30">
+                {medLabel(item)} <span className="font-mono text-xs text-green">· {t("search.nPharmacies", { n: count })}</span>
               </Link>
             ))}
           </div>
