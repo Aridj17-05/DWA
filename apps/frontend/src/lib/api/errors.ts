@@ -41,7 +41,7 @@ export function isApiError(e: unknown): e is ApiError {
   return e instanceof ApiError;
 }
 
-/** The ApiError code of a failed call, or "unknown". */
+/** The ApiError code of a failed call, or "unknown". Mirrors errorKey() in lib/db/api.ts. */
 export function apiErrorKey(e: unknown): ApiErrorCode {
   return isApiError(e) ? e.code : "unknown";
 }

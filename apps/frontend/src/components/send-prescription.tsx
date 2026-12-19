@@ -4,13 +4,9 @@ import * as Dialog from "@radix-ui/react-dialog";
 import Link from "next/link";
 import { useState } from "react";
 import { Camera, Check, FileImage, Loader2, Lock, X } from "lucide-react";
-import { apiErrorKey, submitPrescription } from "@/lib/api";
-import { errorText } from "@/lib/error-text";
+import { errorKey, submitPrescription, useGuest, useTables, validPhone, writeErrorText } from "@/lib/db/api";
 import { DEFAULT_WILAYA } from "@/lib/format";
-import { rememberPrescription, useGuest } from "@/lib/guest";
 import { useT } from "@/lib/locale";
-import { localPhone, validPhone } from "@/lib/phone";
-import { WILAYAS } from "@/lib/wilayas";
 import { ConsentField } from "./consent-field";
 
 /** Longest side of the stored photo, and its JPEG quality: keeps a prescription around 100–250 KB. */
@@ -37,8 +33,9 @@ async function downscale(file: File): Promise<string> {
  */
 export function SendPrescription({ wilaya, tone = "night" }: { wilaya?: string; tone?: "night" | "day" }) {
   const { t } = useT();
+  const db = useTables();
   const guest = useGuest();
-  const [submitting, setSubmitting] = useState(false);
+  const wilayas = [...new Set(db.pharmacies.map((p) => p.wilaya))].sort();
   const [open, setOpen] = useState(false);
   const [image, setImage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,17 +100,11 @@ export function SendPrescription({ wilaya, tone = "night" }: { wilaya?: string; 
                 if (!image) return setError(t("rxs.noPhoto"));
                 if (!validPhone(phone)) return setError(t("common.phoneError"));
                 if (d.get("consent") !== "on") return setError(t("consent.required"));
-                setError(null);
-                setSubmitting(true);
                 try {
-                  // POST /prescriptions: the photo goes to the API's private storage; this device keeps only the id.
-                  const created = await submitPrescription({ wilaya: target, image, notes: notes.trim() || undefined, phone, full_name: guest.full_name ?? undefined });
-                  rememberPrescription(created.id, { full_name: guest.full_name, phone });
+                  await submitPrescription({ wilaya: target, image, notes, phone });
                   setSent(target);
                 } catch (err) {
-                  setError(apiErrorKey(err) === "too_large" ? t("rxs.tooLarge") : errorText(t, err));
-                } finally {
-                  setSubmitting(false);
+                  setError(errorKey(err) === "storage_full" ? t("rxs.full") : writeErrorText(t, err));
                 }
               }}
             >
@@ -153,7 +144,7 @@ export function SendPrescription({ wilaya, tone = "night" }: { wilaya?: string; 
               <label className="block">
                 <span className="text-sm font-medium">{t("rxs.wilaya")}</span>
                 <select name="wilaya" defaultValue={wilaya ?? DEFAULT_WILAYA} className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 ring-1 ring-line outline-none focus:ring-2 focus:ring-green">
-                  {(wilaya && !(WILAYAS as readonly string[]).includes(wilaya) ? [wilaya, ...WILAYAS] : WILAYAS).map((w) => (
+                  {wilayas.map((w) => (
                     <option key={w} value={w}>
                       {w}
                     </option>
@@ -162,7 +153,7 @@ export function SendPrescription({ wilaya, tone = "night" }: { wilaya?: string; 
               </label>
               <label className="block">
                 <span className="text-sm font-medium">{t("common.phone")}</span>
-                <input name="phone" type="tel" autoComplete="tel" defaultValue={localPhone(guest.phone)} placeholder={t("common.phonePh")} dir="ltr" className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none placeholder:text-muted/70 focus:ring-2 focus:ring-green" />
+                <input name="phone" type="tel" autoComplete="tel" defaultValue={guest.phone?.replace(/^\+213/, "0") ?? ""} placeholder={t("common.phonePh")} dir="ltr" className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none placeholder:text-muted/70 focus:ring-2 focus:ring-green" />
               </label>
               <label className="block">
                 <span className="text-sm font-medium">{t("rxs.note")}</span>
@@ -179,8 +170,7 @@ export function SendPrescription({ wilaya, tone = "night" }: { wilaya?: string; 
               )}
               <div className="flex justify-end gap-2">
                 <Dialog.Close className="h-10 rounded-xl px-4 text-sm font-medium text-muted hover:text-ink">{t("common.cancel")}</Dialog.Close>
-                <button type="submit" disabled={busy || submitting} className="inline-flex h-10 items-center gap-2 rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-60">
-                  {submitting && <Loader2 className="size-4 animate-spin" aria-hidden />}
+                <button type="submit" disabled={busy} className="h-10 rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-60">
                   {t("rxs.send")}
                 </button>
               </div>

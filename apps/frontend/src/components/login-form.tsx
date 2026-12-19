@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { apiErrorKey, signIn } from "@/lib/api";
-import { validEmail } from "@/lib/phone";
+import { validEmail } from "@/lib/db/api";
 import { useT } from "@/lib/locale";
 import { AuthField } from "./auth-field";
 

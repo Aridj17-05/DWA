@@ -1,6 +1,6 @@
 "use client";
 
-import type { StockStatus } from "@/lib/api/types";
+import type { StockStatus } from "@/lib/db/schema";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/locale";
 
