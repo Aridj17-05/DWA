@@ -1,6 +1,9 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { DEPOSIT_DZD, MAX_BOXES, REFILL_LEAD_DAYS } from "../constants";
+import { readGuest, rememberAlert, rememberContact, rememberPrescription, rememberReservation, useGuest } from "../guest";
+import { normalizePhone, validEmail, validPhone } from "../phone";
 import { useNow } from "../use-now";
 import { DbError, check, newId, nowIso } from "./errors";
 import { checkStockRow, fnCloseReservation, fnCreateReservation, fnExpireDueReservations, insertRating, setReservationStatus } from "./functions";
@@ -23,11 +26,8 @@ import type { AvailabilityStatus, GeoPoint, OpeningHours, PaymentRow, PharmacyRo
 export { useTables };
 export { DbError } from "./errors";
 
-/** Deposit for a 4-hour hold; the checkout route charges the same fixed amount. */
-export const DEPOSIT_DZD = 100;
-export const MAX_BOXES = 5;
-/** Refill reminders fire this many days before a treatment runs out. */
-export const REFILL_LEAD_DAYS = 5;
+export { DEPOSIT_DZD, MAX_BOXES, REFILL_LEAD_DAYS };
+export { normalizePhone, useGuest, validEmail, validPhone };
 const DAY = 86_400_000;
 
 // ── Small localStorage-backed values (session, guest history) ───────────────
@@ -73,51 +73,16 @@ function subscribeValues(cb: () => void) {
   };
 }
 
-// ── Phones ──────────────────────────────────────────────────────────────────
-/** Spaces, dots and dashes people type between digit groups. */
-const phoneDigits = (v: string) => v.replace(/[\s.\-()]/g, "");
+// ── Guest history ───────────────────────────────────────────────────────────
+// Lives in lib/guest.ts (shared with the pages that already use the API).
+export type { GuestHistory } from "../guest";
 
-/** Algerian mobile: 05, 06 or 07 then 8 digits, or the +213 form; "0550 12-34.56" is fine. */
-export function validPhone(v: string) {
-  return /^(?:0|\+213)[567]\d{8}$/.test(phoneDigits(v));
-}
-
-/** Stored form, +213XXXXXXXXX. */
-export function normalizePhone(v: string) {
-  const d = phoneDigits(v);
-  return d.startsWith("+213") ? d : `+213${d.slice(1)}`;
-}
-
-export const validEmail = (email: string) => /^\S+@\S+\.\S+$/.test(email.trim());
-
-// ── Guest (this device's history; the backend needs none of it) ─────────────
-const GUEST_KEY = "dwa-guest-v1";
-
-export type GuestHistory = { full_name: string | null; phone: string | null; reservation_ids: string[]; prescription_ids: string[]; alert_ids: string[] };
-const EMPTY_GUEST: GuestHistory = { full_name: null, phone: null, reservation_ids: [], prescription_ids: [], alert_ids: [] };
-
-const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-function parseGuest(v: unknown): GuestHistory | null {
-  if (!v || typeof v !== "object") return null;
-  const o = v as Record<string, unknown>;
-  return {
-    full_name: typeof o.full_name === "string" ? o.full_name : null,
-    phone: typeof o.phone === "string" ? o.phone : null,
-    reservation_ids: strings(o.reservation_ids),
-    prescription_ids: strings(o.prescription_ids),
-    alert_ids: strings(o.alert_ids),
-  };
-}
-
-export function useGuest(): GuestHistory {
-  return useSyncExternalStore(subscribeValues, () => readValue(GUEST_KEY, parseGuest) ?? EMPTY_GUEST, () => EMPTY_GUEST);
-}
-
-function remember(patch: Partial<Pick<GuestHistory, "full_name" | "phone">>, add: Partial<Record<"reservation_ids" | "prescription_ids" | "alert_ids", string>> = {}) {
-  const g = readValue(GUEST_KEY, parseGuest) ?? EMPTY_GUEST;
-  const next: GuestHistory = { ...g, ...patch };
-  for (const k of ["reservation_ids", "prescription_ids", "alert_ids"] as const) if (add[k]) next[k] = [add[k]!, ...g[k].filter((x) => x !== add[k])];
-  writeValue(GUEST_KEY, next);
+function remember(patch: { full_name?: string; phone?: string }, add: Partial<Record<"reservation_ids" | "prescription_ids" | "alert_ids", string>> = {}) {
+  const contact = { full_name: patch.full_name ?? null, phone: patch.phone ?? null };
+  if (add.reservation_ids) rememberReservation(add.reservation_ids, contact);
+  else if (add.prescription_ids && patch.phone) rememberPrescription(add.prescription_ids, { ...contact, phone: patch.phone });
+  else if (add.alert_ids && patch.phone) rememberAlert(add.alert_ids, { ...contact, phone: patch.phone });
+  else rememberContact(contact);
 }
 
 /** users row for a guest, found by phone or created. law_18_07_consent_at records the consent tick. */
@@ -379,7 +344,7 @@ export async function settleDemoPayment(paymentId: string, ok: boolean) {
 /** POST /alerts: back_in_stock for a medicine, any pharmacy. */
 export async function subscribeBackInStock(medicineId: string, phone: string) {
   const id = transact((db) => {
-    const user_id = guestUserId(db, { full_name: readValue(GUEST_KEY, parseGuest)?.full_name ?? undefined, phone });
+    const user_id = guestUserId(db, { full_name: readGuest().full_name ?? undefined, phone });
     const existing = db.stock_alerts_reminders.find((a) => a.user_id === user_id && a.medicine_id === medicineId && a.alert_type === "back_in_stock" && a.is_active);
     if (existing) return existing.id;
     const row = { id: newId(), user_id, medicine_id: medicineId, pharmacy_id: null, alert_type: "back_in_stock" as const, refill_interval_days: null, next_trigger_at: null, last_notified_at: null, is_active: true, created_at: nowIso() };
@@ -392,7 +357,7 @@ export async function subscribeBackInStock(medicineId: string, phone: string) {
 /** POST /alerts: refill_reminder. next_trigger_at is when to remind: REFILL_LEAD_DAYS before it runs out. */
 export async function addRefillReminder(input: { medicine_id: string; phone: string; refill_interval_days: number; days_left: number }) {
   const id = transact((db) => {
-    const user_id = guestUserId(db, { full_name: readValue(GUEST_KEY, parseGuest)?.full_name ?? undefined, phone: input.phone });
+    const user_id = guestUserId(db, { full_name: readGuest().full_name ?? undefined, phone: input.phone });
     const row = {
       id: newId(),
       user_id,
@@ -437,7 +402,7 @@ export async function submitPrescription(input: { wilaya: string; image: string;
   putFile(path, input.image);
   try {
     transact((db) => {
-      const patient_id = guestUserId(db, { full_name: readValue(GUEST_KEY, parseGuest)?.full_name ?? undefined, phone: input.phone });
+      const patient_id = guestUserId(db, { full_name: readGuest().full_name ?? undefined, phone: input.phone });
       db.prescriptions.push({ id, patient_id, image_storage_path: path, wilaya: input.wilaya, patient_notes: input.notes.trim() || null, status: "uploaded", created_at: nowIso() });
     });
   } catch (e) {

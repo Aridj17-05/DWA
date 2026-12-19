@@ -4,8 +4,8 @@
  * readable case without changing the data.
  */
 
-import type { MedicineRow, OpeningHours, StockStatus } from "./db/schema";
-import { algiersClock, hoursFor, isAlwaysOpen } from "./db/views";
+import type { OpeningHours, StockStatus } from "./api/types";
+import { algiersClock, hoursFor, isAlwaysOpen } from "./hours";
 import type { T } from "./i18n";
 
 /** Default origin when the visitor hasn't shared a location: Place des Martyrs, Alger. */
@@ -39,9 +39,9 @@ export function formText(s: string | null) {
   return low.charAt(0).toUpperCase() + low.slice(1);
 }
 
-export const medName = (m: Pick<MedicineRow, "commercial_name">) => titleCase(m.commercial_name);
-export const dciText = (m: Pick<MedicineRow, "generic_dci_name">) => titleCase(m.generic_dci_name);
-export const medLabel = (m: Pick<MedicineRow, "commercial_name" | "strength">) => `${medName(m)} ${strengthText(m.strength)}`.trim();
+export const medName = (m: { commercial_name: string }) => titleCase(m.commercial_name);
+export const dciText = (m: { generic_dci_name: string }) => titleCase(m.generic_dci_name);
+export const medLabel = (m: { commercial_name: string; strength: string | null }) => `${medName(m)} ${strengthText(m.strength)}`.trim();
 
 const dzd = new Intl.NumberFormat("fr-DZ", { maximumFractionDigits: 0 });
 export const fmtPrice = (n: number) => `${dzd.format(n)} DA`;

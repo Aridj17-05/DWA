@@ -6,14 +6,13 @@
  * and in the browser (mock store).
  */
 
+import { distanceMeters } from "../geo";
 import { stockStatus } from "./functions";
 import { rotasFor } from "./seed";
 import type {
-  GeoPoint,
   MedicineAvailabilityRow,
   MedicineRow,
   OnDutyRotaRow,
-  OpeningHours,
   PharmacyDirectoryRow,
   PharmacyRow,
   SearchResultItem,
@@ -23,47 +22,9 @@ import type {
 
 const todayIso = (now: number) => new Date(now).toISOString().slice(0, 10);
 
-// ── Time in Algiers (UTC+1, no daylight saving) ─────────────────────────────
-const ALGIERS_OFFSET = 3_600_000;
-const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
-
-export function algiersClock(now: number) {
-  const d = new Date(now + ALGIERS_OFFSET);
-  return { day: DAYS[d.getUTCDay()], minutes: d.getUTCHours() * 60 + d.getUTCMinutes() };
-}
-
-/** "08:00-20:00" → [480, 1200]; "closed" → null; anything else → undefined (unknown). */
-function parseRange(v: string | undefined): [number, number] | null | undefined {
-  if (v === undefined) return undefined;
-  if (v.trim().toLowerCase() === "closed") return null;
-  const m = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(v.trim());
-  if (!m) return undefined;
-  return [Number(m[1]) * 60 + Number(m[2]), Number(m[3]) * 60 + Number(m[4])];
-}
-
-/** Hours for one weekday: a per-day key wins, then mon_fri for Monday to Friday. */
-export function hoursFor(h: OpeningHours, day: (typeof DAYS)[number]): [number, number] | null | undefined {
-  const own = parseRange(h[day]);
-  if (own !== undefined) return own;
-  if (day !== "sat" && day !== "sun") return parseRange(h.mon_fri);
-  return undefined;
-}
-
-export function isOpenAt(h: OpeningHours, now: number): boolean | null {
-  const { day, minutes } = algiersClock(now);
-  const r = hoursFor(h, day);
-  if (r === undefined) return null;
-  if (r === null) return false;
-  const [from, to] = r;
-  return to > from ? minutes >= from && minutes < to : minutes >= from || minutes < to; // past midnight
-}
-
-export function isAlwaysOpen(h: OpeningHours) {
-  return DAYS.every((d) => {
-    const r = hoursFor(h, d);
-    return !!r && r[0] === 0 && r[1] >= 1440;
-  });
-}
+// Opening hours live in lib/hours.ts and distances in lib/geo.ts (shared with the API-backed pages).
+export { algiersClock, hoursFor, isAlwaysOpen, isOpenAt } from "../hours";
+export { distanceMeters } from "../geo";
 
 // ── Garde ───────────────────────────────────────────────────────────────────
 export function onDutyNow(pharmacyId: string, now: number, rotas: OnDutyRotaRow[] = rotasFor(now)) {
@@ -206,15 +167,6 @@ export function matchMedicines(db: Tables, query: string): MatchedMedicine[] {
     .filter((m): m is MatchedMedicine => m !== null)
     .sort((a, b) => b.similarity - a.similarity || a.commercial_name.localeCompare(b.commercial_name))
     .slice(0, 10);
-}
-
-export function distanceMeters(a: GeoPoint, b: GeoPoint) {
-  const R = 6_371_000;
-  const rad = (d: number) => (d * Math.PI) / 180;
-  const dLat = rad(b.lat - a.lat);
-  const dLng = rad(b.lng - a.lng);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
 }
 
 export type SearchParams = {
