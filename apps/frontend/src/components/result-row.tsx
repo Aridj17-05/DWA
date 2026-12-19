@@ -2,46 +2,41 @@
 
 import Link from "next/link";
 import { Phone, ChevronRight } from "lucide-react";
-import type { MedicineRow, PharmacyDirectoryRow, SearchResultItem } from "@/lib/db/schema";
-import { agoText, fmtKm, fmtPriceRange, minutesSince } from "@/lib/format";
+import type { PublicPharmacy, SearchResultItem } from "@/lib/api/types";
+import { MAX_BOXES } from "@/lib/constants";
+import { fmtKm, fmtPriceRange, medLabel } from "@/lib/format";
 import { useT } from "@/lib/locale";
-import { useNow } from "@/lib/use-now";
 import { RatingBadge } from "./pharmacy-meta";
 import { ReserveDialog } from "./reserve-dialog";
 import { StatusBadge, OpenBadge } from "./status";
 
 export type ResultRowData = {
-  pharmacy: PharmacyDirectoryRow;
-  ratingCount: number;
+  pharmacy: PublicPharmacy;
   distanceMeters: number | null;
-  /** The searched medicine at this pharmacy (one row of searchMedicines()). */
+  /** The medicine at this pharmacy (one row of GET /search). */
   stock?: SearchResultItem;
-  /** MAX(updated_at) of the batches behind `stock`. */
-  updatedAt?: string | null;
-  /** Most boxes a single reservation can hold here. */
-  reservable?: number;
 };
+
+/** Most boxes one reservation can hold, from what the search says is available. */
+export const reservableOf = (stock: SearchResultItem) => Math.min(Math.max(stock.total_available, 0), MAX_BOXES);
 
 export function ResultRow({
   row,
   open,
   highlighted = false,
   onHover,
-  medicine,
 }: {
   row: ResultRowData;
   open: boolean | null;
   highlighted?: boolean;
   onHover?: (id: string | null) => void;
-  /** The medicine being searched: shows a Reserve button where it can be held. */
-  medicine?: MedicineRow;
 }) {
   const { t } = useT();
-  const now = useNow();
   const { pharmacy: p, stock } = row;
-  const dim = stock?.stockStatus === "out_of_stock";
-  const canReserve = !!medicine && !!stock && (row.reservable ?? 0) > 0;
-  const price = stock ? fmtPriceRange(stock.minPriceDzd, stock.maxPriceDzd) : "";
+  const dim = stock?.stock_status === "out_of_stock";
+  const reservable = stock ? reservableOf(stock) : 0;
+  const canReserve = reservable > 0;
+  const price = stock ? fmtPriceRange(stock.min_price_dzd, stock.max_price_dzd) : "";
   return (
     <li
       onMouseEnter={() => onHover?.(p.id)}
@@ -66,22 +61,22 @@ export function ResultRow({
           <OpenBadge open={open} onDuty={p.is_on_duty_now} />
         </p>
         <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <RatingBadge avg={p.rating_avg} count={row.ratingCount} />
+          <RatingBadge avg={p.rating_avg} count={p.rating_count} />
           {price && <span className="font-mono text-xs text-muted nums">{price}</span>}
         </p>
+        {stock?.is_equivalent && <p className="mt-1 text-xs text-muted">{t("search.equivalentRow", { name: medLabel(stock) })}</p>}
       </div>
 
       {stock ? (
         <div className="flex flex-col items-end gap-1 sm:items-start">
-          <StatusBadge status={stock.stockStatus} qty={stock.totalAvailable} />
-          {row.updatedAt && now && <span className="font-mono text-[11px] text-muted">{t("row.counted", { ago: agoText(t, minutesSince(row.updatedAt, now.getTime())) })}</span>}
+          <StatusBadge status={stock.stock_status} qty={stock.total_available} />
         </div>
       ) : (
         <span className="hidden sm:block" />
       )}
 
       <div className="relative z-10 col-span-2 flex items-center gap-2 sm:col-span-1">
-        {medicine && stock && <ReserveDialog pharmacy={p} medicine={medicine} available={row.reservable ?? 0} priceDzd={stock.minPriceDzd} />}
+        {stock && <ReserveDialog pharmacy={p} medicine={{ id: stock.medicine_id, commercial_name: stock.commercial_name, strength: stock.strength, is_prescription_only: stock.is_prescription_only }} available={reservable} priceDzd={stock.min_price_dzd} />}
         {p.phone && (
           <a
             href={`tel:${p.phone.replace(/\s/g, "")}`}
