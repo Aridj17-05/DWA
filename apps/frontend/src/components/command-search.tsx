@@ -3,11 +3,15 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { Search, CornerDownLeft, Store } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { useTables } from "@/lib/db/api";
-import { matchMedicines } from "@/lib/db/views";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { listPharmacies } from "@/lib/api";
 import { dciText, medLabel, medName } from "@/lib/format";
 import { useT } from "@/lib/locale";
+import { useApi } from "@/lib/use-api";
+import { useMedicineSuggestions } from "@/lib/use-medicine-suggestions";
+
+/** Shown before anything is typed. */
+const OFTEN = ["Doliprane", "Augmentin", "Ventoline", "Glucophage"];
 
 type Row = { key: string; label: string; meta: string; href: string; kind: "medicine" | "pharmacy" };
 
@@ -15,7 +19,6 @@ type Row = { key: string; label: string; meta: string; href: string; kind: "medi
 export function CommandSearch() {
   const { t } = useT();
   const router = useRouter();
-  const db = useTables();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
@@ -31,23 +34,25 @@ export function CommandSearch() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Medicines come from GET /search (names only); pharmacies are read once, when the panel opens, and matched here.
+  const { items: medicines } = useMedicineSuggestions(q, 6);
+  const loadPharmacies = useCallback((signal: AbortSignal) => listPharmacies({ limit: 200 }, signal), []);
+  const pharmacies = useApi(open ? loadPharmacies : null);
+
   const rows = useMemo<Row[]>(() => {
-    const meds = (q ? matchMedicines(db, q) : db.medicines.slice(0, 4)).slice(0, 6).map((m) => ({
-      key: m.id,
-      label: medLabel(m),
-      meta: dciText(m),
-      href: `/search?q=${encodeURIComponent(medName(m))}`,
-      kind: "medicine" as const,
-    }));
-    const needle = q.toLowerCase();
-    const shops = q
-      ? db.pharmacies
-          .filter((p) => (p.name + p.commune).toLowerCase().includes(needle))
-          .slice(0, 3)
-          .map((p) => ({ key: p.id, label: p.name, meta: p.commune, href: `/pharmacy/${p.id}`, kind: "pharmacy" as const }))
-      : [];
+    const meds: Row[] = q.trim()
+      ? medicines.map((m) => ({ key: m.id, label: medLabel(m), meta: dciText(m), href: `/search?q=${encodeURIComponent(medName(m))}`, kind: "medicine" as const }))
+      : OFTEN.map((name) => ({ key: name, label: name, meta: "", href: `/search?q=${encodeURIComponent(name)}`, kind: "medicine" as const }));
+    const needle = q.trim().toLowerCase();
+    const shops: Row[] =
+      needle && pharmacies.status === "ready"
+        ? pharmacies.data
+            .filter((p) => `${p.name} ${p.commune}`.toLowerCase().includes(needle))
+            .slice(0, 3)
+            .map((p) => ({ key: p.id, label: p.name, meta: p.commune, href: `/pharmacy/${p.id}`, kind: "pharmacy" as const }))
+        : [];
     return [...meds, ...shops];
-  }, [db, q]);
+  }, [medicines, pharmacies, q]);
 
   const go = (href: string) => {
     setOpen(false);
