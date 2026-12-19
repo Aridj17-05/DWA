@@ -159,10 +159,13 @@ needs a tunnel (ngrok or similar).
 
 ## Known gaps
 
-- **The frontend is wired to this** (Sprint 2). The pay button calls
-  `POST /payments/checkout`, the reservation page polls `GET /payments/:id`
-  until it says `paid`, and the frontend's own `/api/checkout` and
-  `/api/chargily/webhook` routes are removed. The one webhook is this API's.
+- **The frontend isn't wired to this yet.** The pay button still goes
+  through the frontend's mock data and its own `/api/checkout`. It should
+  call `POST /payments/checkout`, then poll `GET /payments/:id` on the
+  return page. To agree with the frontend.
+- **Two webhook endpoints exist.** The frontend has `/api/chargily/webhook`
+  (signature check only, a TODO for the rest). Chargily takes one URL; it
+  should be this one, and the Next.js route removed. Team decision.
 - **Refunds are manual.** `paid_needs_refund` is only logged. Someone
   refunds from the Chargily dashboard and sets the row to `refunded`.
 - **`GET /payments/:id` has no access check**, like the reservation reads.

@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Loader2, LocateFixed } from "lucide-react";
 import { apiErrorKey, readImageAsDataUrl, signUp } from "@/lib/api";
 import type { GeoPoint } from "@/lib/api";
-import { normalizePhone, validEmail, validPhone } from "@/lib/phone";
+import { normalizePhone, validEmail, validPhone } from "@/lib/db/api";
 import { useT } from "@/lib/locale";
 import { WILAYAS } from "@/lib/wilayas";
 import { AuthField } from "./auth-field";

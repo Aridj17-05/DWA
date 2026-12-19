@@ -1,6 +1,6 @@
 # Frontend integration
 
-**Status: done.** Every page in `apps/frontend` now calls the API through `apps/frontend/src/lib/api/`; the old localStorage store (`src/lib/db/`) and the Next.js payment routes are deleted. This guide stays as the reference for how each screen maps to an endpoint. Where it says "replace" or "delete", that has been done.
+Right now every page in `apps/frontend` reads and writes a fake store in localStorage (`apps/frontend/src/lib/db/api.ts`). To plug in the real backend, replace each function in that file with a `fetch()` to the API and keep the same function names, so the pages barely change.
 
 This guide covers what is on `main` today: reservations, payments, alerts, prescriptions, ratings and pharmacies (Backend 2), and pharmacist sign-in and stock (Backend 1).
 
@@ -9,7 +9,7 @@ This guide covers what is on `main` today: reservations, payments, alerts, presc
 - **API URL**: `NEXT_PUBLIC_API_URL` in `apps/frontend/.env.local`, default `http://localhost:4000`. Start the API with `npm run dev` in `apps/backend`.
 - **CORS** allows `FRONTEND_URL` (default `http://localhost:3000`) with credentials. If the frontend runs on another address, set `FRONTEND_URL` in the backend's `.env`.
 - **Cookies**: sign-in sets an httpOnly cookie, `dwa_session`. Send `credentials: "include"` on every request. Everything the pharmacy does (its inboxes, confirming, answering, stock) answers 401 without it, and 403 for another pharmacy.
-- **Errors** always come back as `{ "error": "<code>", "message": "..." }`. The codes are the `ApiErrorCode` values in `apps/frontend/src/lib/api/errors.ts`; pages show a translated message chosen from the code. Bad input is `400 validation_failed`.
+- **Errors** always come back as `{ "error": "<code>", "message": "..." }`. The codes are the same as `DbErrorCode` in `apps/frontend/src/lib/db/errors.ts`, so the error messages on the pages keep working. Bad input is `400 validation_failed`.
 - **Field names are snake_case** on the backend. The frontend already uses them, except `withDeposit` in `reserve()`.
 - **Patients have no account.** Every patient call carries their phone number (from guest history), and the backend checks that it matches. GET requests put it in the query: `?phone=0555123456`.
 
@@ -46,7 +46,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 ## Payments (Chargily deposit)
 
-The frontend used to create the payment row itself through its own Next.js routes (`/api/checkout`, `/api/chargily`); those are deleted. The backend does both in one call. That way only one webhook URL is set in Chargily: `POST /payments/webhook` on the API.
+The frontend currently creates the payment row itself and calls its own Next.js route `/api/checkout`. The backend does both in one call, so use the backend and delete the Next.js routes `/api/checkout` and `/api/chargily`. That way only one webhook URL is set in Chargily: `POST /payments/webhook` on the API.
 
 | Frontend function | Endpoint | What to change |
 | --- | --- | --- |

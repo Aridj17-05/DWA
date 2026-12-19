@@ -2,23 +2,19 @@
 
 import { useState } from "react";
 import { Bell, Check } from "lucide-react";
-import { apiErrorKey, createBackInStockAlert } from "@/lib/api";
-import { rememberAlertLabel } from "@/lib/alert-labels";
-import { errorText } from "@/lib/error-text";
+import { subscribeBackInStock, useGuest, useTables, validPhone, writeErrorText } from "@/lib/db/api";
+import type { MedicineRow } from "@/lib/db/schema";
 import { medName } from "@/lib/format";
-import { rememberAlert, useGuest } from "@/lib/guest";
 import { useT } from "@/lib/locale";
-import { useMyAlerts } from "@/lib/my-alerts";
-import { localPhone, validPhone } from "@/lib/phone";
 import { ConsentField } from "./consent-field";
 
 /* Back-in-stock alert (stock_alerts_reminders, back_in_stock): leave a number, get a text when a pharmacy has it again. */
-export function NotifyMe({ medicine, scarce = false }: { medicine: { id: string; commercial_name: string; strength?: string | null }; scarce?: boolean }) {
+export function NotifyMe({ medicine, scarce = false }: { medicine: MedicineRow; scarce?: boolean }) {
   const { t } = useT();
+  const db = useTables();
   const guest = useGuest();
-  const { alerts } = useMyAlerts();
   const [error, setError] = useState<string | null>(null);
-  const subscribed = alerts.some((a) => a.medicine_id === medicine.id && a.alert_type === "back_in_stock" && a.is_active);
+  const subscribed = db.stock_alerts_reminders.some((a) => guest.alert_ids.includes(a.id) && a.medicine_id === medicine.id && a.alert_type === "back_in_stock" && a.is_active);
 
   if (subscribed)
     return (
@@ -39,12 +35,9 @@ export function NotifyMe({ medicine, scarce = false }: { medicine: { id: string;
         if (d.get("consent") !== "on") return setError(t("consent.required"));
         setError(null);
         try {
-          // POST /alerts: the id is kept on this device, with the phone it was made with.
-          const alert = await createBackInStockAlert({ medicine_id: medicine.id, phone, full_name: guest.full_name ?? undefined });
-          rememberAlert(alert.id, { full_name: guest.full_name, phone });
-          rememberAlertLabel(alert.id, { name: medicine.commercial_name, strength: medicine.strength ?? null });
+          await subscribeBackInStock(medicine.id, phone);
         } catch (err) {
-          setError(apiErrorKey(err) === "already_in_stock" ? t("notify.alreadyInStock") : errorText(t, err));
+          setError(writeErrorText(t, err));
         }
       }}
     >
@@ -56,7 +49,7 @@ export function NotifyMe({ medicine, scarce = false }: { medicine: { id: string;
             name="phone"
             type="tel"
             autoComplete="tel"
-            defaultValue={localPhone(guest.phone)}
+            defaultValue={guest.phone?.replace(/^\+213/, "0") ?? ""}
             placeholder={t("common.phonePh")}
             dir="ltr"
             className="min-w-0 flex-1 bg-transparent font-mono text-sm outline-none placeholder:text-muted/70"

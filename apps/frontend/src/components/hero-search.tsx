@@ -2,10 +2,11 @@
 
 import { Search, ArrowRight } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
+import { useTables } from "@/lib/db/api";
+import { matchMedicines } from "@/lib/db/views";
 import { dciText, medName, strengthText } from "@/lib/format";
 import { useT } from "@/lib/locale";
-import { useMedicineSuggestions } from "@/lib/use-medicine-suggestions";
 
 const SUGGESTED = ["Doliprane", "Augmentin", "Ventoline", "Glucophage"];
 
@@ -18,8 +19,9 @@ export function HeroSearch({ tone = "light", label }: { tone?: "light" | "dark";
   const [q, setQ] = useState("");
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(-1);
-  const { items: matches, pending } = useMedicineSuggestions(q);
-  const showList = focused && q.trim().length > 0;
+  const db = useTables();
+  const matches = useMemo(() => matchMedicines(db, q).slice(0, 5), [db, q]);
+  const showList = focused && q.length > 0;
 
   const go = (term: string) => router.push(`/search?q=${encodeURIComponent(term)}`);
 
@@ -84,7 +86,7 @@ export function HeroSearch({ tone = "light", label }: { tone?: "light" | "dark";
             className="surface absolute inset-x-0 top-full z-20 mt-2 overflow-hidden rounded-xl p-1.5 text-left"
           >
             {matches.length === 0 ? (
-              <li className="px-3 py-3 text-sm text-muted">{pending ? t("common.loading") : t("cmd.nothing", { q })}</li>
+              <li className="px-3 py-3 text-sm text-muted">No medicine called “{q}” yet. Press Enter to search anyway.</li>
             ) : (
               matches.map((m, i) => (
                 <li key={m.id} role="option" aria-selected={i === active}>

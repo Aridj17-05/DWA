@@ -7,7 +7,8 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { GeoJSONSource, Map as MlMap } from "maplibre-gl";
 import { ArrowRight, Minus, Phone, Plus, Search } from "lucide-react";
-import { distanceMeters } from "@/lib/geo";
+import { PH } from "@/lib/db/seed";
+import { distanceMeters } from "@/lib/db/views";
 import { agoText, fmtKm } from "@/lib/format";
 import type { MessageKey, T } from "@/lib/i18n";
 import { useT } from "@/lib/locale";
@@ -15,7 +16,7 @@ import { HeroSearch } from "@/components/hero-search";
 import { onIntroDone } from "@/lib/intro";
 import { mapStyle } from "./map-style";
 import { BEATS, INTRO_CAM, ROUTE, ROUTE_LEAD, type BeatId, type Cam } from "./story";
-import { GARIDI, MEZIANE, PH, garidi, getPharmacy, mezianeShelf, onDuty, pharmacies } from "./story-data";
+import { GARIDI, MEZIANE, garidi, getPharmacy, mezianeShelf, onDuty, pharmacies } from "./story-data";
 
 /*
  * The home page is one pinned map of Alger. Scroll position is the only
@@ -582,7 +583,7 @@ function chapterCopy(id: Exclude<BeatId, "hook">, t: T, intl: string): ChapterCo
         tag: t("ch.mechanism.tag"),
         title: t("ch.mechanism.title", { ago: agoText(t, garidi.updatedMins) }),
         body: t("ch.mechanism.body"),
-        link: { href: "/search?q=Ventoline", label: t("ch.mechanism.link", { name: garidi.pharmacy.name }) },
+        link: { href: `/pharmacy/${GARIDI}`, label: t("ch.mechanism.link", { name: garidi.pharmacy.name }) },
       };
     case "night":
       return {

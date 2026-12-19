@@ -4,13 +4,10 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { BellRing, Loader2, ShieldCheck, X } from "lucide-react";
-import { createReservation, startCheckout } from "@/lib/api";
-import { DEPOSIT_DZD, MAX_BOXES } from "@/lib/constants";
-import { errorText } from "@/lib/error-text";
+import { DEPOSIT_DZD, errorKey, reserve, startDepositCheckout, useGuest, validPhone, writeErrorText } from "@/lib/db/api";
+import type { MedicineRow } from "@/lib/db/schema";
 import { fmtPrice, medName, strengthText } from "@/lib/format";
-import { rememberDeposit, rememberReservation, useGuest } from "@/lib/guest";
 import { useT } from "@/lib/locale";
-import { localPhone, normalizePhone, validPhone } from "@/lib/phone";
 import { ConsentField } from "./consent-field";
 
 /*
@@ -26,8 +23,8 @@ export function ReserveDialog({
   compact = false,
 }: {
   pharmacy: { id: string; name: string };
-  medicine: { id: string; commercial_name: string; strength: string | null; is_prescription_only: boolean };
-  /** Most boxes one reservation can hold right now (at most 5). 0 hides the button. */
+  medicine: MedicineRow;
+  /** Most boxes one reservation can hold right now (one batch, at most 5). 0 hides the button. */
   available: number;
   priceDzd: number | null;
   compact?: boolean;
@@ -96,26 +93,22 @@ export function ReserveDialog({
               if (full_name.length < 2) return setError(t("res.nameError"));
               if (!validPhone(phone)) return setError(t("common.phoneError"));
               if (gone) return setError(t("res.goneError"));
-              if (Number.isInteger(quantity) && quantity > available && quantity <= MAX_BOXES) return setError(t("res.fewerLeft", { n: available }));
+              if (Number.isInteger(quantity) && quantity > available && quantity <= 5) return setError(t("res.fewerLeft", { n: available }));
               if (!Number.isInteger(quantity) || quantity < 1 || quantity > max) return setError(t("res.boxesError", { max }));
               if (d.get("consent") !== "on") return setError(t("consent.required"));
               setError(null);
               setBusy(true);
-              // POST /reservations: the server picks the batch and fixes the hold (2 h, or 4 h with a deposit).
               let id: string;
               try {
-                id = (await createReservation({ pharmacy_id: pharmacy.id, medicine_id: medicine.id, quantity, full_name, phone, with_deposit: withDeposit })).id;
+                id = (await reserve({ pharmacy_id: pharmacy.id, medicine_id: medicine.id, quantity, full_name, phone, withDeposit })).id;
               } catch (err) {
                 setBusy(false);
-                return setError(errorText(t, err));
+                const code = errorKey(err);
+                return setError(code === "insufficient_stock" || code === "expired_batch" ? t("res.goneError") : writeErrorText(t, err));
               }
-              rememberReservation(id, { full_name, phone });
               if (!withDeposit) return router.push(`/reservation/${id}`);
-              // The deposit is paid on the checkout page; the reservation page then waits for the server to confirm it.
               try {
-                const checkout = await startCheckout(id, normalizePhone(phone));
-                rememberDeposit(id, checkout.payment_id);
-                window.location.assign(checkout.checkout_url);
+                await startDepositCheckout(id);
               } catch {
                 router.push(`/reservation/${id}`);
               }
@@ -133,7 +126,7 @@ export function ReserveDialog({
             </div>
             <label className="block">
               <span className="text-sm font-medium">{t("common.phone")}</span>
-              <input name="phone" type="tel" autoComplete="tel" defaultValue={localPhone(guest.phone)} placeholder={t("common.phonePh")} dir="ltr" className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none placeholder:text-muted/70 focus:ring-2 focus:ring-green" />
+              <input name="phone" type="tel" autoComplete="tel" defaultValue={guest.phone?.replace(/^\+213/, "0") ?? ""} placeholder={t("common.phonePh")} dir="ltr" className="mt-1.5 h-11 w-full rounded-xl bg-paper px-3 font-mono ring-1 ring-line outline-none placeholder:text-muted/70 focus:ring-2 focus:ring-green" />
               <span className="mt-1 block text-xs text-muted">{t("res.phoneHint")}</span>
             </label>
 
