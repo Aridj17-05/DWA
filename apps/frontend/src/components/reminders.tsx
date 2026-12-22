@@ -15,6 +15,7 @@ import { useMedicineSuggestions } from "@/lib/use-medicine-suggestions";
 import { useNow } from "@/lib/use-now";
 import { useT } from "@/lib/locale";
 import { ConsentField } from "./consent-field";
+import { ErrorPanel, Skeleton } from "./states";
 
 const DAY = 86_400_000;
 const noop = () => () => {};
@@ -42,6 +43,8 @@ function useMyReminders(): Reminder[] {
 export function Reminders() {
   const { t: tr } = useT();
   const reminders = useMyReminders();
+  const { status, error, reload } = useMyAlerts();
+  const hasSaved = useGuest().alert_ids.length > 0;
   const now = useNow();
   const [adding, setAdding] = useState(false);
   const permission = useSyncExternalStore(
@@ -88,6 +91,13 @@ export function Reminders() {
         {notifyState === "granted" && <span className="ms-auto text-xs text-green">{tr("tr.remindOn")}</span>}
       </div>
       <p className="mt-1 text-sm text-muted">{tr("tr.lede", { n: REFILL_LEAD_DAYS })}</p>
+
+      {status === "loading" && reminders.length === 0 && hasSaved && (
+        <div className="mt-4">
+          <Skeleton variant="list" />
+        </div>
+      )}
+      {status === "error" && reminders.length === 0 && <ErrorPanel error={error} onRetry={reload} />}
 
       {reminders.length > 0 && (
         <ul className="surface mt-4 divide-y divide-line/70 rounded-card p-1.5">

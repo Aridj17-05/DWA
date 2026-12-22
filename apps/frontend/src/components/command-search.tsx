@@ -5,6 +5,7 @@ import { Search, CornerDownLeft, Store } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { listPharmacies } from "@/lib/api";
+import { errorText } from "@/lib/error-text";
 import { dciText, medLabel, medName } from "@/lib/format";
 import { useT } from "@/lib/locale";
 import { useApi } from "@/lib/use-api";
@@ -35,7 +36,7 @@ export function CommandSearch() {
   }, []);
 
   // Medicines come from GET /search (names only); pharmacies are read once, when the panel opens, and matched here.
-  const { items: medicines } = useMedicineSuggestions(q, 6);
+  const { items: medicines, error: suggestError } = useMedicineSuggestions(q, 6);
   const loadPharmacies = useCallback((signal: AbortSignal) => listPharmacies({ limit: 200 }, signal), []);
   const pharmacies = useApi(open ? loadPharmacies : null);
 
@@ -132,7 +133,7 @@ export function CommandSearch() {
             ))}
             {q && rows.length === 0 && (
               <li className="px-3 py-6 text-center text-sm text-muted">
-                {t("cmd.nothing", { q })}
+                {suggestError ? errorText(t, suggestError) : t("cmd.nothing", { q })}
               </li>
             )}
           </ul>
