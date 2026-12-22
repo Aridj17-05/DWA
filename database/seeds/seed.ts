@@ -522,6 +522,12 @@ async function seed() {
     }
     console.log(`   ✅ Created ${searchCount} search log entries`);
 
+    // Inserting stock fires the back-in-stock trigger once per batch (migration 003). The seed
+    // deleted every alert above, so those jobs have nobody to notify: drop them instead of
+    // leaving the worker thousands of empty jobs.
+    const dropped = await client.query("DELETE FROM jobs WHERE type = 'back_in_stock' AND status = 'queued'");
+    console.log(`   ✅ Dropped ${dropped.rowCount} back-in-stock jobs created by the seed`);
+
     // ─── Final Stats ──────────────────────────────────────────────────
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     console.log('\n' + '═'.repeat(60));
