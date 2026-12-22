@@ -57,7 +57,7 @@ The steps below are for running the apps without Docker, against your own Postgr
 
 ### Prerequisites
 
-- **Node.js**: `v18.0.0` or higher
+- **Node.js**: v24 (the version CI uses)
 - **Package Manager**: `npm`
 - **PostgreSQL**: PostgreSQL 15+ with `postgis` and `pg_trgm` extensions enabled (or a Supabase project)
 
@@ -78,7 +78,32 @@ SUPABASE_URL="https://uisvfsyzyzotpcgyqall.supabase.co"
 SUPABASE_ANON_KEY="<SUPABASE_ANON_KEY>"
 ```
 
-For the frontend (`apps/frontend/`), copy `apps/frontend/.env.example` to `apps/frontend/.env.local` and fill in the Supabase project keys.
+For the frontend (`apps/frontend/`), `apps/frontend/.env.example` lists its only setting, the API address (default `http://localhost:4000`).
+
+### 2. Run the apps
+
+```bash
+npm install && npm run db:migrate && npm run db:seed        # repository root
+cd apps/backend  && npm install && npm run dev               # API on :4000
+cd apps/backend  && npm run worker                           # job worker (alerts, reminders)
+cd apps/frontend && npm install && npm run dev               # site on :3000
+```
+
+Open the site as `http://localhost:3000` (not `127.0.0.1`), or the pharmacist sign-in cookie won't be sent.
+
+### 3. Tests
+
+| Where | Command | Needs |
+|---|---|---|
+| `apps/backend` | `npx tsx --test --test-concurrency=1 test/*.test.ts` | A migrated, seeded **throwaway** database in `DATABASE_URL` (the tests write to it) |
+| `apps/frontend` | `npm run typecheck && npm run lint` | Nothing |
+| `apps/frontend` | `E2E_API_URL=http://localhost:4000 npm run test:e2e` | The API running on a throwaway database. Without `E2E_API_URL` only the smoke tests run |
+
+CI (`.github/workflows/ci.yml`) runs all three on every pull request, each against its own disposable PostGIS database.
+
+### Deployment
+
+Free hosting (Vercel + Render + Supabase) is described step by step in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ---
 
@@ -88,7 +113,7 @@ All database operations are managed via TypeScript scripts using `tsx`:
 
 | Command | Script | Description |
 |---|---|---|
-| `npm run db:migrate` | `database/scripts/migrate.ts` | Runs incremental SQL migrations (`001_initial_schema.sql`, `002_fixes.sql`) |
+| `npm run db:migrate` | `database/scripts/migrate.ts` | Runs the SQL migrations in `database/migrations/` (001 to 004) not applied yet |
 | `npm run db:seed` | `database/seeds/seed.ts` | Seeds 5,425 medicines, 17,000+ equivalents, 500 pharmacies, stock batches, and logs |
 | `npm run db:test` | `database/tests/schema.test.ts` | Concurrency, race condition, state machine, and rating trigger test suite |
 | `npm run db:load-test` | `database/tests/load-test.ts` | 200 concurrent spatial search load test measuring p50, p95, p99 latencies (< 300ms SLA) |
@@ -111,6 +136,7 @@ npm run db:migrate
 ✅ Applied 001_initial_schema.sql in 5344ms
 🚀 Applying migration: 002_fixes.sql
 ✅ Applied 002_fixes.sql in 3080ms
+...
 🎉 All migrations applied successfully!
 ```
 
@@ -199,6 +225,8 @@ Truncates tables in reverse foreign-key order, batch-restores all records in dep
 
 ## Documentation
 
+- [Deployment guide](docs/DEPLOY.md): free hosting on Vercel, Render and Supabase, environment variables, licence review.
+- [Frontend E2E test plan](docs/testing/frontend-e2e-test-plan.md): the patient and pharmacist flows covered by Playwright.
 - [Entity-Relationship Diagram (ERD)](database/schema/ERD-pharma-complete.drawio): Complete visual Draw.io schema diagram for all 15 tables, enums, views, and PostGIS geometry columns.
 - [Data Dictionary](docs/database/data-dictionary.md): Detailed specifications of all 15 tables, enums, views, and functions.
 - [Architecture Decision Records (ADRs)](docs/database/ADR.md): Formal documentation of the 5 core architectural decisions.

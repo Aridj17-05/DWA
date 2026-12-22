@@ -72,3 +72,14 @@ Extend `a11y.spec.ts` with axe on: `/`, `/search?q=Doliprane`, `/pharmacy/<id>`,
 ## 7. Handoff
 
 Frontend 1 hands this plan to Frontend 2 at the start of week 3 and the reserve flow (B) in mid week 4. Selectors should use roles and visible text, the way the existing specs do; ask Frontend 1 before adding `data-testid` to shared components.
+
+## 8. Status (final sprint)
+
+Automated in `apps/frontend/e2e/patient.spec.ts`, run in CI with the other specs:
+
+- Flow A: A1–A3 (the pharmacy and its stock are set up through the API, then found on `/search`), A4 (pharmacy page and its lookup box).
+- Flow B: B1–B6. The pharmacist's steps go through the API, because `reservations.spec.ts` already tests the inbox buttons.
+- C1 (demo deposit paid, hold confirmed), C4 (patient cancel puts the box back), C7 (unknown reservation), C14 in part (My dwa lists the reservation).
+- Section 5: axe (WCAG 2.1 AA) on `/`, `/search`, the Reserve dialog, `/pharmacy/<id>`, `/reservation/<id>` and `/me`, in English and Arabic. It found two problems, both fixed: low contrast on the Ctrl K hint and an invalid `<dl>`.
+
+Not automated yet: C2, C3, C5, C6, C8–C13, C15, and running flows A and B in French.
