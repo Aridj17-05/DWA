@@ -10,6 +10,9 @@ import { after, before, describe, test } from "node:test";
 import { createApp } from "../src/app";
 import { createPool } from "../src/db";
 import { pendingLicences, requireVerifiedFromEnv, reviewLicence } from "../src/auth/verification";
+import { makeHandlers } from "../src/jobs/handlers";
+import { JobQueue } from "../src/jobs/queue";
+import { findOrCreatePatient } from "../src/patients";
 import { memoryStore, testAccounts } from "./helpers";
 
 const pool = createPool();
@@ -88,6 +91,32 @@ describe("licence verification (rule on)", () => {
     const renamed = await call("PATCH", `/pharmacies/${fx.pharmacyId}`, { address: "12 rue des Tests, Alger" }, fx.cookie);
     assert.equal(renamed.status, 200);
     assert.equal(renamed.body.address, "12 rue des Tests, Alger");
+  });
+
+  test("pending: a back-in-stock alert is not told about this pharmacy, and stays on", async () => {
+    const client = await pool.connect();
+    let patientId = "";
+    try {
+      patientId = await findOrCreatePatient(client, "+213555000032", "Verify Alert Guest");
+    } finally {
+      client.release();
+    }
+    const { rows } = await pool.query<{ id: string }>(
+      `INSERT INTO stock_alerts_reminders (user_id, medicine_id, alert_type, pharmacy_id) VALUES ($1, $2, 'back_in_stock', $3) RETURNING id`,
+      [patientId, fx.medicineId, fx.pharmacyId],
+    );
+    try {
+      const handlers = makeHandlers(pool, new JobQueue(pool), { send: async () => undefined }, true);
+      await handlers.back_in_stock({ id: "0", type: "back_in_stock", payload: { medicine_id: fx.medicineId, pharmacy_id: fx.pharmacyId }, attempts: 1, max_attempts: 5 });
+      const told = await pool.query("SELECT 1 FROM jobs WHERE type = 'notify' AND payload->>'user_id' = $1", [patientId]);
+      assert.equal(told.rowCount, 0);
+      const still = await pool.query<{ is_active: boolean }>("SELECT is_active FROM stock_alerts_reminders WHERE id = $1", [rows[0].id]);
+      assert.equal(still.rows[0].is_active, true);
+    } finally {
+      await pool.query("DELETE FROM stock_alerts_reminders WHERE user_id = $1", [patientId]);
+      await pool.query("DELETE FROM jobs WHERE type = 'notify' AND payload->>'user_id' = $1", [patientId]);
+      await pool.query("DELETE FROM users WHERE id = $1", [patientId]);
+    }
   });
 
   test("only an admin can review", async () => {
