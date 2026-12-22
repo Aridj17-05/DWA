@@ -281,6 +281,11 @@ export function SearchView({ q, initial }: { q: string; initial: Filters }) {
           <div className="grid gap-6 lg:grid-cols-[1.25fr_1fr]">
             <div>
               <RefillBanner />
+              {q && directory.status === "error" && (
+                <p role="status" className="mb-4 rounded-xl bg-amber-soft px-4 py-3 text-sm text-amber-ink">
+                  {t("search.hoursUnavailable")}
+                </p>
+              )}
               {med && (usedEquivalents || stockedCount === 0) && <Equivalents med={med} alternatives={alternatives} usedEquivalents={usedEquivalents} />}
               {med && stockedCount > 0 && stockedCount <= 2 && !usedEquivalents && (
                 <div className="mb-6 rounded-card bg-amber-soft p-5">

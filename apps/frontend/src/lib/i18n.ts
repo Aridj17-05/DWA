@@ -573,6 +573,7 @@ const en = {
   "tr.pickMedicine": "Search and pick a medicine first.",
   "tr.change": "Change",
   "my.checkNow": "Check now",
+  "search.hoursUnavailable": "Opening hours could not be loaded, so “open now” is not applied. Try again in a moment.",
 } as const;
 
 export type MessageKey = keyof typeof en;
@@ -1124,6 +1125,7 @@ const fr: Dict = {
   "tr.pickMedicine": "Cherchez et choisissez d’abord un médicament.",
   "tr.change": "Changer",
   "my.checkNow": "Vérifier maintenant",
+  "search.hoursUnavailable": "Les horaires n’ont pas pu être chargés : « Ouvert maintenant » n’est pas appliqué. Réessayez dans un instant.",
 };
 
 const ar: Dict = {
@@ -1672,6 +1674,7 @@ const ar: Dict = {
   "tr.pickMedicine": "ابحث عن دواء واخترْه أولًا.",
   "tr.change": "تغيير",
   "my.checkNow": "تحقق الآن",
+  "search.hoursUnavailable": "تعذّر تحميل ساعات العمل، لذلك لا يُطبَّق مرشّح «مفتوح الآن». حاول مرة أخرى بعد قليل.",
 };
 
 const DICTS: Record<Locale, Dict> = { en, fr, ar };

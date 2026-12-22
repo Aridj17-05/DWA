@@ -64,7 +64,7 @@ export function MyDwa() {
   const { t, intl } = useT();
   const when = new Intl.DateTimeFormat(intl, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Algiers" });
   const guest = useGuest();
-  const { alerts: allAlerts, status: alertsStatus } = useMyAlerts();
+  const { alerts: allAlerts, status: alertsStatus, error: alertsError, reload: reloadAlerts } = useMyAlerts();
   const labels = useAlertLabels();
   const alerts = allAlerts.filter((a) => a.alert_type === "back_in_stock" && a.is_active);
 
@@ -166,8 +166,14 @@ export function MyDwa() {
           <h2 className="flex items-center gap-2 font-display text-2xl font-semibold tracking-tight">
             <Bell className="size-5" aria-hidden /> {t("my.alerts")}
           </h2>
-          {alerts.length === 0 ? (
-            <p className="mt-3 text-sm text-muted">{alertsStatus === "loading" ? t("common.loading") : t("my.alertsNone")}</p>
+          {alertsStatus === "loading" && alerts.length === 0 ? (
+            <div className="mt-4">
+              <Skeleton variant="list" count={Math.min(2, guest.alert_ids.length)} />
+            </div>
+          ) : alertsStatus === "error" && alerts.length === 0 ? (
+            <ErrorPanel error={alertsError} onRetry={reloadAlerts} />
+          ) : alerts.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">{t("my.alertsNone")}</p>
           ) : (
             <ul className="surface mt-4 divide-y divide-line/70 rounded-card p-1.5">
               {alerts.map((a) => {
