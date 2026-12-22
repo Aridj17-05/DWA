@@ -3,6 +3,7 @@ import { withTransaction } from "../db";
 import { ApiError } from "../errors";
 import { assertOwnsPharmacy, type SessionUser } from "../auth/session";
 import { findOrCreatePatient } from "../patients";
+import { listedPharmacySql } from "../auth/verification";
 
 export type ReservationStatus =
   | "pending_payment"
@@ -64,7 +65,11 @@ const DETAILS_SELECT = `
   JOIN medicines m      ON m.id = s.medicine_id`;
 
 export class ReservationService {
-  constructor(private readonly pool: Pool) {}
+  /** requireVerified: refuse reservations at a pharmacy whose owner's licence isn't verified. */
+  constructor(
+    private readonly pool: Pool,
+    private readonly requireVerified = false,
+  ) {}
 
   /**
    * Patients don't have accounts: they reserve with a name and a phone number,
@@ -76,6 +81,11 @@ export class ReservationService {
    */
   async create(input: CreateReservationInput): Promise<Reservation> {
     return withTransaction(this.pool, async (client) => {
+      if (this.requireVerified) {
+        // the same answer as an unknown pharmacy: patients never see unverified ones
+        const listed = await client.query(`SELECT 1 FROM pharmacies p WHERE p.id = $1 AND ${listedPharmacySql("p.id")}`, [input.pharmacyId]);
+        if (listed.rowCount === 0) throw new ApiError(404, "not_found", `Pharmacy ${input.pharmacyId} not found`);
+      }
       const patientId = await findOrCreatePatient(client, input.phone, input.fullName);
 
       const batch = await client.query<{ id: string }>(

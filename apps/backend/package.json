@@ -8,7 +8,8 @@
     "start": "tsx src/server.ts",
     "worker": "tsx src/worker.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "licence": "tsx src/scripts/licence.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

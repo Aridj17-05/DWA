@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { withTransaction } from "../db";
+import { listedPharmacySql, requireVerifiedFromEnv } from "../auth/verification";
 import { enqueue, type Job, type JobQueue, PermanentError } from "./queue";
 
 export type Handler = (job: Job) => Promise<void>;
@@ -19,7 +20,8 @@ export const logSender: Sender = {
 /** Same value as REFILL_LEAD_DAYS in the frontend: reminders go out this many days before the box runs out. */
 export const REFILL_LEAD_DAYS = 5;
 
-export function makeHandlers(pool: Pool, queue: JobQueue, sender: Sender): Record<string, Handler> {
+/** requireVerified: no back-in-stock text names a pharmacy hidden from patients (src/auth/verification.ts). */
+export function makeHandlers(pool: Pool, queue: JobQueue, sender: Sender, requireVerified = requireVerifiedFromEnv()): Record<string, Handler> {
   return {
     // Send one SMS. Kept as its own job so a failing SMS is retried alone,
     // without redoing the work that decided to send it.
@@ -47,9 +49,11 @@ export function makeHandlers(pool: Pool, queue: JobQueue, sender: Sender): Recor
             WHERE s.pharmacy_id = $1 AND s.medicine_id = $2
               AND s.expiry_date >= CURRENT_DATE
               AND s.total_quantity - s.reserved_quantity > 0
+              ${requireVerified ? `AND ${listedPharmacySql("p.id")}` : ""}
             LIMIT 1`,
           [pharmacy_id, medicine_id],
         );
+        // Gone again, or a pharmacy patients can't see yet: the alerts stay on for later.
         if (stock.rowCount === 0) return;
         const { medicine, pharmacy, address } = stock.rows[0];
 

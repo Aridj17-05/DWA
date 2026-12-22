@@ -28,6 +28,7 @@ import { EmptyState, ErrorPanel, Skeleton } from "../states";
 import { AddBatchDialog } from "./add-batch-dialog";
 import { DemandPanel } from "./demand-panel";
 import { DutyShifts } from "./duty-shifts";
+import { PharmacySettings } from "./pharmacy-settings";
 import { PrescriptionsInbox } from "./prescriptions-inbox";
 import { ScanDialog } from "./scan-dialog";
 import { ReferDialog } from "./refer-dialog";
@@ -38,7 +39,7 @@ type Filter = "all" | "attention" | "low" | "out" | "expiring";
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready"; batches: StockBatch[] };
 type Notice = { text: string; action?: { label: string; run: () => void } };
 
-export function StockManager({ session }: { session: Session }) {
+export function StockManager({ session, onSessionChange }: { session: Session; onSessionChange: () => void }) {
   const { t } = useT();
   const router = useRouter();
   const [picked, setPicked] = useState<string | null>(null);
@@ -78,6 +79,7 @@ export function StockManager({ session }: { session: Session }) {
           <p className="text-sm text-dusk-muted">
             {pharmacy.commune}, {pharmacy.wilaya}
           </p>
+          <PharmacySettings pharmacy={pharmacy} onSaved={onSessionChange} />
           <p className="mt-3 border-t border-white/10 pt-3 text-xs text-dusk-muted">
             {t("dash.signedInAs", { name: session.user.full_name })}
             <span className="block truncate" dir="ltr">
@@ -114,7 +116,10 @@ export function StockManager({ session }: { session: Session }) {
             <LogoMark className="size-7" />
           </Link>
           <PharmacyPicker pharmacies={session.pharmacies} value={pharmacy.id} onChange={setPicked} light />
-          <button type="button" onClick={out} className="ms-auto inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm text-muted ring-1 ring-line hover:text-ink">
+          <span className="ms-auto">
+            <PharmacySettings pharmacy={pharmacy} onSaved={onSessionChange} light />
+          </span>
+          <button type="button" onClick={out} className=" inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm text-muted ring-1 ring-line hover:text-ink">
             <LogOut className="size-4 rtl:-scale-x-100" aria-hidden /> {t("dash.signOut")}
           </button>
         </div>

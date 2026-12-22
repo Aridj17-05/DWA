@@ -67,7 +67,7 @@ export function CommandSearch() {
       >
         <Search className="size-4" aria-hidden />
         <span className="sr-only md:not-sr-only md:flex-1 md:truncate md:text-start md:whitespace-nowrap">{t("cmd.trigger")}</span>
-        <kbd className="hidden rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[11px] md:inline">Ctrl K</kbd>
+        <kbd className="hidden rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-dusk-ink md:inline">Ctrl K</kbd>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="cmd-overlay fixed inset-0 z-50 bg-ink/30 backdrop-blur-[2px]" />

@@ -20,6 +20,12 @@ export type SearchParams = {
   /** 1 to 100, default 20. */
   limit?: number;
   offset?: number;
+  /**
+   * Default true: the search is recorded for the pharmacists' demand panel. Pass false
+   * when it isn't a patient looking for a medicine (autocomplete, pharmacist tools).
+   * Later pages (offset > 0) are never recorded.
+   */
+  log?: boolean;
 };
 
 /** GET /search. Public. Pass a signal to cancel the call when the person keeps typing. */

@@ -25,6 +25,11 @@ const fx = {
   unmetMedId: "",
   unmetMedName: `UNMETBETA${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
   beforeMaxLogId: 0,
+  // two strengths of one brand, for ranking and barcode tests
+  strengthName: `STRENGTHGAMMA${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
+  weakId: "",
+  strongId: "",
+  strongBarcode: "",
 };
 
 before(async () => {
@@ -74,6 +79,20 @@ before(async () => {
   );
   fx.unmetMedId = m3.rows[0].id;
 
+  fx.strongBarcode = rnd();
+  const weak = await pool.query<{ id: string }>(
+    `INSERT INTO medicines (commercial_name, generic_dci_name, strength, dosage_form, barcode_ean)
+     VALUES ($1, 'TEST_DCI_STRENGTH', '100mg', 'Comprime', $2) RETURNING id`,
+    [fx.strengthName, rnd()],
+  );
+  fx.weakId = weak.rows[0].id;
+  const strong = await pool.query<{ id: string }>(
+    `INSERT INTO medicines (commercial_name, generic_dci_name, strength, dosage_form, barcode_ean)
+     VALUES ($1, 'TEST_DCI_STRENGTH', '1000mg', 'Comprime', $2) RETURNING id`,
+    [fx.strengthName, fx.strongBarcode],
+  );
+  fx.strongId = strong.rows[0].id;
+
   // Link primary -> equiv as exact_generic
   await pool.query(
     `INSERT INTO medicine_equivalents (medicine_id, equivalent_id, equivalence_type)
@@ -92,7 +111,7 @@ before(async () => {
 after(async () => {
   await server?.close();
   await pool.query("DELETE FROM search_logs WHERE id > $1", [fx.beforeMaxLogId]);
-  const medIds = [fx.primaryMedId, fx.equivMedId, fx.unmetMedId].filter(Boolean);
+  const medIds = [fx.primaryMedId, fx.equivMedId, fx.unmetMedId, fx.weakId, fx.strongId].filter(Boolean);
   if (medIds.length > 0) {
     await pool.query("DELETE FROM medicine_equivalents WHERE medicine_id = ANY($1) OR equivalent_id = ANY($1)", [medIds]);
   }
@@ -174,6 +193,56 @@ describe("GET /search & POST /search/log", () => {
     assert.equal(logRes.status, 201);
     assert.equal(typeof logRes.body.id, "number");
     assert.ok(logRes.body.searched_at);
+  });
+});
+
+describe("search ranking and what gets recorded", () => {
+  /** search_logs rows for this query written after `since`. */
+  const logsFor = async (query: string, since: number) =>
+    (await pool.query("SELECT * FROM search_logs WHERE id > $1 AND raw_query = $2 ORDER BY id", [since, query])).rows;
+  const maxLogId = async () => Number((await pool.query("SELECT COALESCE(MAX(id), 0) AS m FROM search_logs")).rows[0].m);
+
+  test("a strength in the query ranks that strength first", async () => {
+    const strong = await server.api("GET", `/search?q=${encodeURIComponent(`${fx.strengthName} 1000`)}&log=false`);
+    assert.equal(strong.status, 200);
+    assert.equal(strong.body.matched_medicines[0].id, fx.strongId);
+    const weak = await server.api("GET", `/search?q=${encodeURIComponent(`${fx.strengthName} 100mg`)}&log=false`);
+    assert.equal(weak.body.matched_medicines[0].id, fx.weakId);
+  });
+
+  test("a box barcode finds its medicine", async () => {
+    const res = await server.api("GET", `/search?q=${fx.strongBarcode}&log=false`);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.matched_medicines[0].id, fx.strongId);
+  });
+
+  test("log=false and later pages are not recorded; the first page is", async () => {
+    const since = await maxLogId();
+    const q = encodeURIComponent(fx.strengthName);
+    assert.equal((await server.api("GET", `/search?q=${q}&log=false`)).status, 200);
+    assert.equal((await server.api("GET", `/search?q=${q}&offset=20`)).status, 200);
+    assert.equal((await logsFor(fx.strengthName, since)).length, 0);
+    assert.equal((await server.api("GET", `/search?q=${q}`)).status, 200);
+    assert.equal((await logsFor(fx.strengthName, since)).length, 1);
+  });
+
+  test("a search with a position but no wilaya is recorded in the nearest pharmacy's wilaya", async () => {
+    const since = await maxLogId();
+    // the test pharmacy is at this exact point, in Alger
+    const res = await server.api("GET", `/search?q=${encodeURIComponent(fx.unmetMedName)}&lat=36.745&lng=3.045`);
+    assert.equal(res.status, 200);
+    const [row] = await logsFor(fx.unmetMedName, since);
+    assert.equal(row.wilaya, "Alger");
+    assert.equal(row.found_in_stock, false);
+    assert.equal(row.medicine_id, fx.unmetMedId);
+  });
+
+  test("in stock is judged on the medicine the patient searched, or its generics", async () => {
+    const since = await maxLogId();
+    // primary has no stock but its exact generic does: counted as found
+    await server.api("GET", `/search?q=${encodeURIComponent(fx.primaryMedName)}`);
+    const [row] = await logsFor(fx.primaryMedName, since);
+    assert.equal(row.found_in_stock, true);
   });
 });
 

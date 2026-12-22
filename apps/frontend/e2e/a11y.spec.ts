@@ -112,6 +112,7 @@ test.describe("dashboard accessibility (axe, WCAG 2.1 AA)", () => {
         { name: "scan", open: () => page.getByRole("button", { name: t("scan.button"), exact: true }).click() },
         { name: "duty shifts", open: () => page.getByRole("button", { name: new RegExp(`${t("shift.manage")}$`) }).click() },
         { name: "refer", open: () => page.getByRole("button", { name: /Augmentin/ }).filter({ hasText: t("ref.button") }).first().click() },
+        { name: "pharmacy details", open: () => page.getByRole("button", { name: t("settings.button"), exact: true }).click() },
       ];
       for (const d of dialogs) {
         await d.open();

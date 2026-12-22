@@ -30,6 +30,8 @@ const searchQuery = z
     allow_equivalents: queryBoolean.transform((v) => v ?? true),
     limit: z.coerce.number().int().min(1).max(100).default(20),
     offset: z.coerce.number().int().min(0).default(0),
+    // log=false: not a patient looking for a medicine (autocomplete, pharmacist tools)
+    log: queryBoolean.transform((v) => v ?? true),
   })
   .refine((q) => (q.lat === undefined) === (q.lng === undefined), {
     path: ["lat"],
@@ -71,6 +73,7 @@ export function searchRouter(service: SearchService): Router {
         allow_equivalents: parsed.allow_equivalents,
         limit: parsed.limit,
         offset: parsed.offset,
+        log: parsed.log,
       }),
     );
   });

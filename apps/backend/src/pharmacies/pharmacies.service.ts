@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { ApiError } from "../errors";
 import { assertOwnsPharmacy, type SessionUser } from "../auth/session";
+import { listedPharmacySql } from "../auth/verification";
 
 export type ShiftType = "night" | "weekend" | "holiday";
 
@@ -77,7 +78,11 @@ const PUBLIC_COLUMNS = `
      ORDER BY d.starts_at LIMIT 1) s) AS next_shift`;
 
 export class PharmacyService {
-  constructor(private readonly pool: Pool) {}
+  /** requireVerified: hide pharmacies whose owner's licence isn't verified (src/auth/verification.ts). */
+  constructor(
+    private readonly pool: Pool,
+    private readonly requireVerified = false,
+  ) {}
 
   /** For the map and the "on duty tonight" list. Closest first when a point is given, else by name. */
   async list(filter: PharmacyFilter): Promise<PublicPharmacy[]> {
@@ -88,6 +93,7 @@ export class PharmacyService {
       return `$${params.length}`;
     };
 
+    if (this.requireVerified) where.push(listedPharmacySql("p.id"));
     if (filter.wilaya) where.push(`lower(p.wilaya) = lower(${add(filter.wilaya)})`);
     if (filter.commune) where.push(`lower(p.commune) = lower(${add(filter.commune)})`);
     if (filter.onDutyOnly) {
@@ -115,8 +121,10 @@ export class PharmacyService {
     return rows;
   }
 
-  async get(id: string): Promise<PublicPharmacy> {
-    const { rows } = await this.pool.query<PublicPharmacy>(`SELECT ${PUBLIC_COLUMNS} FROM pharmacies p WHERE p.id = $1`, [id]);
+  /** unlisted: also find a pharmacy hidden because its licence isn't verified (its owner's own views). */
+  async get(id: string, { unlisted = false } = {}): Promise<PublicPharmacy> {
+    const listed = this.requireVerified && !unlisted ? ` AND ${listedPharmacySql("p.id")}` : "";
+    const { rows } = await this.pool.query<PublicPharmacy>(`SELECT ${PUBLIC_COLUMNS} FROM pharmacies p WHERE p.id = $1${listed}`, [id]);
     if (rows.length === 0) throw new ApiError(404, "not_found", `Pharmacy ${id} not found`);
     return rows[0];
   }
@@ -145,12 +153,14 @@ export class PharmacyService {
     if (sets.length > 0) {
       await this.pool.query(`UPDATE pharmacies SET ${sets.join(", ")}, updated_at = now() WHERE id = $1`, params);
     }
-    return this.get(id);
+    return this.get(id, { unlisted: true });
   }
 
   /** Shifts that haven't ended yet, soonest first. Patients can see these too. */
   async shifts(pharmacyId: string): Promise<DutyShift[]> {
-    await this.get(pharmacyId); // 404 for an unknown pharmacy instead of an empty list
+    // 404 for an unknown pharmacy instead of an empty list. A pending pharmacy's
+    // own dashboard lists its shifts too, and shift times reveal nothing private.
+    await this.get(pharmacyId, { unlisted: true });
     const { rows } = await this.pool.query<DutyShift>(
       `SELECT ${SHIFT_COLUMNS} FROM pharmacy_on_duty_rotas
        WHERE pharmacy_id = $1 AND ends_at > now()
