@@ -83,6 +83,11 @@ describe("licence verification (rule on)", () => {
     assert.equal(inbox.status, 403);
     // their own stock still works, so they can prepare while waiting
     assert.equal((await call("GET", `/pharmacies/${fx.pharmacyId}/stock`, undefined, fx.cookie)).status, 200);
+    // ...and their settings and the shifts list on their dashboard
+    assert.equal((await call("GET", `/pharmacies/${fx.pharmacyId}/shifts`)).status, 200);
+    const renamed = await call("PATCH", `/pharmacies/${fx.pharmacyId}`, { address: "12 rue des Tests, Alger" }, fx.cookie);
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.address, "12 rue des Tests, Alger");
   });
 
   test("only an admin can review", async () => {
