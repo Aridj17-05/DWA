@@ -5,6 +5,7 @@ import { ApiError } from "../errors";
 import { findOrCreatePatient } from "../patients";
 import { decodeImage, EXTENSION, type ImageStore } from "../storage/images";
 import { assertOwnsPharmacy, type SessionUser } from "../auth/session";
+import { assertLicenceVerified } from "../auth/verification";
 
 export type PrescriptionStatus = "uploaded" | "answered" | "closed";
 export type Availability = "available" | "partial" | "unavailable";
@@ -51,9 +52,11 @@ export interface NewResponse {
 }
 
 export class PrescriptionService {
+  /** requireVerified: a pharmacist whose licence isn't verified sees and answers no prescription. */
   constructor(
     private readonly pool: Pool,
     private readonly images: ImageStore,
+    private readonly requireVerified = false,
   ) {}
 
   /**
@@ -123,6 +126,8 @@ export class PrescriptionService {
    */
   async inbox(user: SessionUser, pharmacyId: string) {
     await assertOwnsPharmacy(this.pool, user, pharmacyId);
+    // patients' photos and health data: only for a verified pharmacist
+    if (this.requireVerified) await assertLicenceVerified(this.pool, user.id);
     const pharmacy = await this.pool.query<{ wilaya: string }>("SELECT wilaya FROM pharmacies WHERE id = $1", [pharmacyId]);
     if (pharmacy.rowCount === 0) throw new ApiError(404, "not_found", `Pharmacy ${pharmacyId} not found`);
 
@@ -176,6 +181,7 @@ export class PrescriptionService {
       if (pharmacy.rows[0].owner_id !== input.pharmacistId) {
         throw new ApiError(403, "forbidden", "Only the pharmacy's pharmacist can answer for it");
       }
+      if (this.requireVerified) await assertLicenceVerified(client, input.pharmacistId);
       if (pharmacy.rows[0].wilaya.toLowerCase() !== rx.rows[0].wilaya.toLowerCase()) {
         throw new ApiError(403, "forbidden", "This prescription was sent to another wilaya");
       }

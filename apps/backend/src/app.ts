@@ -24,6 +24,7 @@ import { StockService } from "./stock/stock.service";
 import { type ImageStore, imageStoreFromEnv, LocalImageStore } from "./storage/images";
 import { pharmaciesRouter } from "./pharmacies/pharmacies.routes";
 import { PharmacyService } from "./pharmacies/pharmacies.service";
+import { requireVerifiedFromEnv } from "./auth/verification";
 
 // the tests pass these; the real server takes them from .env
 export interface AppOptions {
@@ -32,6 +33,8 @@ export interface AppOptions {
   paymentProvider?: PaymentProvider;
   chargilySecret?: string;
   frontendUrl?: string;
+  /** Hide and restrict pharmacists whose licence isn't verified. Default: on in production. */
+  requireVerifiedLicence?: boolean;
 }
 
 export function createApp(pool: Pool, options: AppOptions = {}) {
@@ -53,7 +56,8 @@ export function createApp(pool: Pool, options: AppOptions = {}) {
   });
 
   const images = options.imageStore ?? imageStoreFromEnv();
-  const prescriptions = new PrescriptionService(pool, images);
+  const requireVerified = options.requireVerifiedLicence ?? requireVerifiedFromEnv();
+  const prescriptions = new PrescriptionService(pool, images, requireVerified);
   // before express.json(), it needs a bigger size limit
   app.use(prescriptionUploadRouter(prescriptions));
 
@@ -75,8 +79,8 @@ export function createApp(pool: Pool, options: AppOptions = {}) {
   const secret = sessionSecret();
   const signedIn = requirePharmacist(pool, secret);
 
-  app.use(searchRouter(new SearchService(pool)));
-  app.use(reservationsRouter(new ReservationService(pool), signedIn));
+  app.use(searchRouter(new SearchService(pool, requireVerified)));
+  app.use(reservationsRouter(new ReservationService(pool, requireVerified), signedIn));
   app.use(alertsRouter(new AlertService(pool)));
   app.use(paymentsRouter(payments));
   app.use(ratingsRouter(new RatingService(pool)));
@@ -86,7 +90,7 @@ export function createApp(pool: Pool, options: AppOptions = {}) {
   // Pharmacist accounts and the dashboard
   app.use(authRouter(pool, secret, signedIn, licences));
   app.use(stockRouter(new StockService(pool), signedIn));
-  app.use(pharmaciesRouter(new PharmacyService(pool), signedIn));
+  app.use(pharmaciesRouter(new PharmacyService(pool, requireVerified), signedIn));
   app.use(analyticsRouter(new AnalyticsService(pool), signedIn));
 
   app.use((req) => {

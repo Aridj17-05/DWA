@@ -1,5 +1,6 @@
 import { DatabaseError, type Pool } from "pg";
 import { ApiError } from "../errors";
+import { listedPharmacySql } from "../auth/verification";
 
 export interface SearchMedicinesInput {
   query: string;
@@ -89,7 +90,11 @@ export interface LoggedSearchRow {
  * and search telemetry logging into search_logs.
  */
 export class SearchService {
-  constructor(private readonly pool: Pool) {}
+  /** requireVerified: hide pharmacies whose owner's licence isn't verified (src/auth/verification.ts). */
+  constructor(
+    private readonly pool: Pool,
+    private readonly requireVerified = false,
+  ) {}
 
   async search(input: SearchMedicinesInput): Promise<SearchMedicinesResponse> {
     const trimmedQuery = input.query.trim();
@@ -259,6 +264,7 @@ export class SearchService {
     if (targetMedIds.length === 0) return [];
 
     const conditions: string[] = ["a.medicine_id = ANY($1)"];
+    if (this.requireVerified) conditions.push(listedPharmacySql("p.id"));
     const params: unknown[] = [targetMedIds];
     let paramIdx = 2;
 

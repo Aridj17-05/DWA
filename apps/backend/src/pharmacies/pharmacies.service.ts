@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { ApiError } from "../errors";
 import { assertOwnsPharmacy, type SessionUser } from "../auth/session";
+import { listedPharmacySql } from "../auth/verification";
 
 export type ShiftType = "night" | "weekend" | "holiday";
 
@@ -77,7 +78,11 @@ const PUBLIC_COLUMNS = `
      ORDER BY d.starts_at LIMIT 1) s) AS next_shift`;
 
 export class PharmacyService {
-  constructor(private readonly pool: Pool) {}
+  /** requireVerified: hide pharmacies whose owner's licence isn't verified (src/auth/verification.ts). */
+  constructor(
+    private readonly pool: Pool,
+    private readonly requireVerified = false,
+  ) {}
 
   /** For the map and the "on duty tonight" list. Closest first when a point is given, else by name. */
   async list(filter: PharmacyFilter): Promise<PublicPharmacy[]> {
@@ -88,6 +93,7 @@ export class PharmacyService {
       return `$${params.length}`;
     };
 
+    if (this.requireVerified) where.push(listedPharmacySql("p.id"));
     if (filter.wilaya) where.push(`lower(p.wilaya) = lower(${add(filter.wilaya)})`);
     if (filter.commune) where.push(`lower(p.commune) = lower(${add(filter.commune)})`);
     if (filter.onDutyOnly) {
@@ -116,7 +122,8 @@ export class PharmacyService {
   }
 
   async get(id: string): Promise<PublicPharmacy> {
-    const { rows } = await this.pool.query<PublicPharmacy>(`SELECT ${PUBLIC_COLUMNS} FROM pharmacies p WHERE p.id = $1`, [id]);
+    const listed = this.requireVerified ? ` AND ${listedPharmacySql("p.id")}` : "";
+    const { rows } = await this.pool.query<PublicPharmacy>(`SELECT ${PUBLIC_COLUMNS} FROM pharmacies p WHERE p.id = $1${listed}`, [id]);
     if (rows.length === 0) throw new ApiError(404, "not_found", `Pharmacy ${id} not found`);
     return rows[0];
   }
