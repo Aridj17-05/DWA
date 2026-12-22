@@ -1,0 +1,42 @@
+# Render blueprint for the API (free web service). See docs/DEPLOY.md.
+# The database is Supabase (Postgres + PostGIS + Storage), the site is on Vercel.
+# Secrets are marked sync: false: Render asks for them in its dashboard, they are
+# never stored in this repository.
+services:
+  - type: web
+    name: dwa-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    # Root deps for the migration script, backend deps for the API. tsx is a dev
+    # dependency, so dev dependencies are installed too. Migrations already applied
+    # are skipped (schema_migrations), so this is safe on every deploy.
+    buildCommand: npm ci --include=dev && npm ci --include=dev --prefix apps/backend && npm run db:migrate
+    startCommand: npm start --prefix apps/backend
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      # One free service: the job worker runs inside the API process.
+      - key: RUN_WORKER_IN_API
+        value: "true"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: FILES_SECRET
+        generateValue: true
+      # Supabase "Session pooler" connection string (IPv4). Render has no IPv6.
+      - key: DATABASE_URL
+        sync: false
+      # The Vercel site, e.g. https://dwa.vercel.app (CORS and the payment return URL).
+      - key: FRONTEND_URL
+        sync: false
+      # Supabase Storage for licences and prescription photos (Render's disk is wiped on each deploy).
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      # Leave empty for the labelled demo payment page; a Chargily test key for real test checkouts.
+      - key: CHARGILY_SECRET_KEY
+        sync: false

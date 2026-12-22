@@ -1,5 +1,6 @@
 import { createApp } from "./app";
 import { createPool } from "./db";
+import { startJobs } from "./jobs/run";
 import { startExpirySweep } from "./reservations/expiry";
 
 const port = Number(process.env.PORT ?? 4000);
@@ -13,3 +14,6 @@ createApp(pool).listen(port, () => {
 });
 
 startExpirySweep(pool);
+
+// Free hosting plans give one service: the job worker can run inside the API.
+if (process.env.RUN_WORKER_IN_API === "true") startJobs(pool);
