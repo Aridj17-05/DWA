@@ -2,8 +2,8 @@
 #
 # apps/frontend and apps/backend are separate npm projects (no workspaces),
 # each with its own package-lock.json, so each job installs only its own app.
-# The backend does not import the root database/ package; only the E2E job
-# installs the root lockfile, to run the migrations and the seed.
+# The backend does not import the root database/ package; the Backend and E2E
+# jobs install the root lockfile only to run the migrations and the seed.
 #
 # Branch protection: require the checks named "Frontend", "Backend" and "E2E".
 # Renaming a job below changes its check name and breaks that rule.
@@ -63,13 +63,33 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: 1
 
+  # Typecheck, then the API's integration tests (apps/backend/test) against a
+  # throwaway PostGIS database that lives only for this job, migrated and
+  # seeded like the E2E one. The test files share that database, so they run
+  # one at a time (--test-concurrency=1).
   backend:
     name: Backend
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: apps/backend
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgis/postgis:16-3.5
+        env:
+          # A local container that lives as long as this job: not a secret.
+          POSTGRES_USER: dwa
+          POSTGRES_PASSWORD: dwa-ci
+          POSTGRES_DB: dwa
+        ports:
+          - 5432:5432
+        # -h 127.0.0.1: see the E2E job.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U dwa -d dwa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://dwa:dwa-ci@localhost:5432/dwa?sslmode=disable
+      DATABASE_SSL: "false"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,13 +99,27 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: apps/backend/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            apps/backend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          npm ci --prefix apps/backend
 
       - name: Typecheck
+        working-directory: apps/backend
         run: npm run typecheck
+
+      - name: Migrate and seed the database
+        run: |
+          npm run db:migrate
+          npm run db:seed
+
+      - name: Integration tests
+        working-directory: apps/backend
+        run: npx tsx --test --test-concurrency=1 test/*.test.ts
 
   # Playwright against the production build of the site, the real API and a
   # throwaway PostGIS database that exists only for this job. Nothing is
