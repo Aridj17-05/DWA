@@ -13,10 +13,13 @@ import { useT } from "@/lib/locale";
  * authorises every pharmacist request itself, and src/proxy.ts sends visitors
  * without a cookie to /login before the page is even served.
  *
+ * refresh (the second argument) reloads the session in place, for example after
+ * the pharmacist edits their pharmacy, without the loading screen.
+ *
  * 401: signed out or expired, go to /login. Any other failure (server down,
  * 500) is not "signed out", so show a retry instead of kicking the person out.
  */
-export function RequireSession({ children }: { children: (session: Session) => ReactNode }) {
+export function RequireSession({ children }: { children: (session: Session, refresh: () => void) => ReactNode }) {
   const router = useRouter();
   const { t } = useT();
   const [session, setSession] = useState<Session | null>(null);
@@ -43,7 +46,7 @@ export function RequireSession({ children }: { children: (session: Session) => R
     setAttempt((n) => n + 1);
   }, []);
 
-  if (session) return children(session);
+  if (session) return children(session, retry);
 
   if (failed) {
     return (

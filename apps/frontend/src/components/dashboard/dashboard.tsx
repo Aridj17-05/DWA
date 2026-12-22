@@ -3,7 +3,7 @@
 import { RequireSession } from "../require-session";
 import { StockManager } from "./stock-manager";
 
-/* Client boundary for the pharmacist side: the session lives in the browser in this demo. */
+/* Client boundary for the pharmacist side. The session comes from GET /auth/me (httpOnly cookie). */
 export function Dashboard() {
-  return <RequireSession>{(session) => <StockManager session={session} />}</RequireSession>;
+  return <RequireSession>{(session, refresh) => <StockManager session={session} onSessionChange={refresh} />}</RequireSession>;
 }
