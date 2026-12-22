@@ -148,7 +148,7 @@ function StockLookup({ pharmacy }: { pharmacy: PublicPharmacy }) {
   const term = useDebounced(q.trim(), 350);
   const { id, wilaya, commune } = pharmacy;
   const load = useCallback(
-    (signal: AbortSignal) => searchMedicines({ q: term, wilaya, commune, allow_equivalents: false, limit: 100 }, signal),
+    (signal: AbortSignal) => searchMedicines({ q: term, wilaya, commune, allow_equivalents: false, limit: 100, log: false }, signal),
     [term, wilaya, commune],
   );
   const state = useApi(term.length >= 2 ? load : null);

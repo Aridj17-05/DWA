@@ -16,6 +16,8 @@ export interface SearchMedicinesInput {
   user_id?: string;
   limit: number;
   offset: number;
+  /** false: don't record this search (autocomplete, pharmacist tools). Later pages are never recorded. */
+  log?: boolean;
 }
 
 export interface MatchedMedicine {
@@ -103,15 +105,19 @@ export class SearchService {
          strength,
          chifa_reimbursable,
          is_prescription_only,
-         GREATEST(
+         CASE WHEN barcode_ean = $1 THEN 1 ELSE GREATEST(
            similarity(commercial_name, $1),
-           similarity(generic_dci_name, $1)
-         ) AS sim
+           similarity(generic_dci_name, $1),
+           -- "Doliprane 1000" must rank the 1000 mg box above the 100 mg one
+           similarity(commercial_name || ' ' || COALESCE(strength, ''), $1)
+         ) END AS sim
        FROM medicines
        WHERE commercial_name % $1
           OR generic_dci_name % $1
+          OR (commercial_name || ' ' || COALESCE(strength, '')) % $1
           OR commercial_name ILIKE ('%' || $1 || '%')
           OR generic_dci_name ILIKE ('%' || $1 || '%')
+          OR barcode_ean = $1
        ORDER BY sim DESC, commercial_name ASC
        LIMIT 10`,
       [trimmedQuery],
@@ -166,10 +172,14 @@ export class SearchService {
       }
     }
 
-    // Step 4: Record telemetry in search_logs (failures are non-fatal)
+    // Step 4: Record telemetry in search_logs (failures are non-fatal). Only the first page
+    // of a real search: autocomplete, pharmacist tools and "load more" would count one need many times.
     const primaryMedId = primaryMedicineIds[0] ?? null;
-    const foundInStock = results.some((r) => r.stock_status !== "out_of_stock" && r.total_available > 0);
-    await this.insertSearchLogSafe({
+    // In stock means the best match (what the search page opens) or one of its generics.
+    const foundInStock = results.some(
+      (r) => (r.medicine_id === primaryMedId || r.equivalent_to_medicine_id === primaryMedId) && r.stock_status !== "out_of_stock" && r.total_available > 0,
+    );
+    if (input.log !== false && input.offset === 0) await this.insertSearchLogSafe({
       user_id: input.user_id ?? null,
       medicine_id: primaryMedId,
       raw_query: trimmedQuery,
@@ -197,7 +207,17 @@ export class SearchService {
            user_id, medicine_id, raw_query, wilaya, search_point, results_count, found_in_stock
          )
          VALUES (
-           $1, $2, $3, $4,
+           $1, $2, $3,
+           -- The demand panel groups searches by wilaya. A search sent with a position but no
+           -- wilaya belongs to the wilaya of the nearest pharmacy, if one is within 50 km.
+           COALESCE($4, CASE
+             WHEN $5::float IS NOT NULL AND $6::float IS NOT NULL THEN (
+               SELECT p.wilaya FROM pharmacies p
+               WHERE p.location IS NOT NULL
+                 AND ST_DWithin(p.location, ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography, 50000)
+               ORDER BY p.location <-> ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography
+               LIMIT 1)
+           END),
            CASE
              WHEN $5::float IS NOT NULL AND $6::float IS NOT NULL
              THEN ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography

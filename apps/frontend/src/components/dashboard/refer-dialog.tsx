@@ -68,7 +68,8 @@ function Colleagues({ from, medicine, copied, onCopied }: { from: From; medicine
     const controller = new AbortController();
     // Nearest first from the pharmacy's map point; without one, the pharmacies of its wilaya.
     const where = from.location ? { lat: from.location.lat, lng: from.location.lng } : { wilaya: from.wilaya };
-    searchMedicines({ q: medicine.commercial_name, in_stock: true, allow_equivalents: false, limit: 100, ...where }, controller.signal).then(
+    // log: false: a pharmacist checking colleagues is not a patient's missed search
+    searchMedicines({ q: medicine.commercial_name, in_stock: true, allow_equivalents: false, limit: 100, log: false, ...where }, controller.signal).then(
       (res) =>
         setFound({
           status: "ready",
