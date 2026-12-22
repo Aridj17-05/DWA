@@ -221,7 +221,7 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
             <p className="font-semibold">
               {r.quantity} × {medName({ commercial_name: r.medicine_name })} <span className="font-mono text-xs text-muted">{strengthText(r.medicine_strength)}</span>
             </p>
-            <dl className="mt-4 space-y-2.5">
+            <ul className="mt-4 space-y-2.5">
               <Row icon={<Store className="size-4" />} label={r.pharmacy_name} />
               <Row icon={<MapPin className="size-4" />} label={r.pharmacy_address} />
               {r.pharmacy_phone && (
@@ -234,7 +234,7 @@ export function ReservationView({ id, checkout }: { id: string; checkout: "retur
                   }
                 />
               )}
-            </dl>
+            </ul>
             {total !== null && (
               <div className="mt-4 flex items-baseline justify-between border-t border-line pt-4">
                 <span className="text-muted">{t("rv.toPay")}</span>
@@ -368,9 +368,9 @@ function RateBox({ reservationId, pharmacyName, phone }: { reservationId: string
 
 function Row({ icon, label }: { icon: React.ReactNode; label: React.ReactNode }) {
   return (
-    <div className="flex items-start gap-2.5 text-muted">
+    <li className="flex items-start gap-2.5 text-muted">
       <span className="mt-0.5 shrink-0">{icon}</span>
       <span className="text-ink">{label}</span>
-    </div>
+    </li>
   );
 }
