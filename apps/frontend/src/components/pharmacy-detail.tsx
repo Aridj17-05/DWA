@@ -2,17 +2,27 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { ArrowLeft, Clock, MapPin, Phone, Search, Star } from "lucide-react";
-import { maxReservable, useTables } from "@/lib/db/api";
-import { dutyShift, isOpenAt, lastUpdated, medicineAvailability, pharmacyDirectory, ratingCount } from "@/lib/db/views";
-import { agoText, dciText, fmtPriceRange, hoursToday, medName, minutesSince, strengthText } from "@/lib/format";
+import {
+  apiErrorKey,
+  getPharmacy,
+  getPharmacyRatings,
+  searchMedicines,
+  type PublicPharmacy,
+  type SearchResultItem,
+} from "@/lib/api";
+import { dciText, fmtPriceRange, hoursToday, medName, strengthText } from "@/lib/format";
+import { isOpenAt } from "@/lib/hours";
 import { useT } from "@/lib/locale";
+import { useApi, useDebounced } from "@/lib/use-api";
 import { useNow } from "@/lib/use-now";
 import { ChifaBadge, RatingBadge } from "./pharmacy-meta";
+import { reservableOf } from "./result-row";
 import { ReserveDialog } from "./reserve-dialog";
 import { SendPrescription } from "./send-prescription";
 import { OpenBadge, StatusBadge } from "./status";
+import { EmptyState, ErrorPanel, Skeleton } from "./states";
 
 const PharmacyMap = dynamic(() => import("./pharmacy-map"), {
   ssr: false,
@@ -21,43 +31,42 @@ const PharmacyMap = dynamic(() => import("./pharmacy-map"), {
 
 export function PharmacyDetail({ id }: { id: string }) {
   const { t, intl } = useT();
-  const db = useTables();
   const now = useNow();
   const nowMs = now?.getTime() ?? null;
-  const [q, setQ] = useState("");
+  const load = useCallback((signal: AbortSignal) => getPharmacy(id, signal), [id]);
+  const state = useApi(load);
 
-  const p = useMemo(() => pharmacyDirectory(db, nowMs).find((x) => x.id === id), [db, nowMs, id]);
-  const owner = useMemo(() => {
-    const row = db.pharmacies.find((x) => x.id === id);
-    return row ? db.users.find((u) => u.id === row.owner_id) : undefined;
-  }, [db, id]);
-  const items = useMemo(() => {
-    const meds = new Map(db.medicines.map((m) => [m.id, m]));
-    return medicineAvailability(db, nowMs ?? 0, { pharmacyId: id }).map((a) => ({ a, m: meds.get(a.medicine_id)! }));
-  }, [db, nowMs, id]);
-
-  const lines = useMemo(() => {
-    const needle = q.toLowerCase();
-    return items
-      .filter(({ m }) => !needle || (m.commercial_name + m.generic_dci_name).toLowerCase().includes(needle))
-      .sort((x, y) => x.m.commercial_name.localeCompare(y.m.commercial_name));
-  }, [items, q]);
-
-  if (!p) {
+  if (state.status === "loading" || state.status === "idle") {
     return (
-      <section className="mx-auto max-w-xl px-4 py-32 text-center sm:px-6">
-        <h1 className="font-display text-3xl font-semibold tracking-tight">{t("ph.notFound")}</h1>
-        <Link href="/search" className="mt-6 inline-flex h-10 items-center rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700">
-          {t("rv.searchCta")}
-        </Link>
+      <section className="mx-auto max-w-6xl px-4 pt-32 pb-24 sm:px-6">
+        <Skeleton variant="card" count={3} />
+      </section>
+    );
+  }
+  if (state.status === "error") {
+    if (apiErrorKey(state.error) === "not_found") {
+      return (
+        <section className="mx-auto max-w-xl px-4 py-32 text-center sm:px-6">
+          <h1 className="font-display text-3xl font-semibold tracking-tight">{t("ph.notFound")}</h1>
+          <Link href="/search" className="mt-6 inline-flex h-10 items-center rounded-xl bg-green px-4 text-sm font-medium text-white hover:bg-green-700">
+            {t("rv.searchCta")}
+          </Link>
+        </section>
+      );
+    }
+    return (
+      <section className="mx-auto max-w-xl px-4 py-32 sm:px-6">
+        <ErrorPanel error={state.error} onRetry={state.reload} />
       </section>
     );
   }
 
+  const p = state.data;
   const open = nowMs === null ? null : isOpenAt(p.opening_hours, nowMs);
-  const shift = nowMs === null ? undefined : dutyShift(p.id, nowMs);
+  const shift = p.next_shift;
+  const onDutyNow = p.is_on_duty_now && shift !== null;
   const time = new Intl.DateTimeFormat(intl, { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Algiers" });
-  const inStock = items.filter(({ a }) => a.stock_status !== "out_of_stock").length;
+  const day = new Intl.DateTimeFormat(intl, { weekday: "short", day: "numeric", month: "short", timeZone: "Africa/Algiers" });
 
   return (
     <>
@@ -70,9 +79,8 @@ export function PharmacyDetail({ id }: { id: string }) {
             <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-5xl">{p.name}</h1>
             <OpenBadge open={open} onDuty={p.is_on_duty_now} night />
           </div>
-          {owner && <p className="mt-2 text-dusk-muted">{t("ph.inCharge", { name: owner.full_name })}</p>}
           <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
-            <RatingBadge avg={p.rating_avg} count={ratingCount(db, p.id)} night />
+            <RatingBadge avg={p.rating_avg} count={p.rating_count} night />
           </div>
           <div className="mt-6">
             <SendPrescription wilaya={p.wilaya} />
@@ -88,11 +96,16 @@ export function PharmacyDetail({ id }: { id: string }) {
               icon={<Clock className="size-4" />}
               label={t("ph.hours")}
               value={
-                nowMs === null
-                  ? "–"
-                  : shift
-                    ? t("ph.onDutyShift", { hours: hoursToday(t, p.opening_hours, nowMs), from: time.format(Date.parse(shift.starts_at)), to: time.format(Date.parse(shift.ends_at)) })
-                    : hoursToday(t, p.opening_hours, nowMs)
+                nowMs === null ? (
+                  "–"
+                ) : (
+                  <>
+                    {onDutyNow
+                      ? t("ph.onDutyShift", { hours: hoursToday(t, p.opening_hours, nowMs), from: time.format(Date.parse(shift.starts_at)), to: time.format(Date.parse(shift.ends_at)) })
+                      : hoursToday(t, p.opening_hours, nowMs)}
+                    {!p.is_on_duty_now && shift && <span className="mt-1 block text-muted">{t("ph.nextShift", { when: `${day.format(Date.parse(shift.starts_at))}, ${time.format(Date.parse(shift.starts_at))} – ${time.format(Date.parse(shift.ends_at))}` })}</span>}
+                  </>
+                )
               }
             />
             {p.phone && (
@@ -116,20 +129,54 @@ export function PharmacyDetail({ id }: { id: string }) {
           </div>
         </div>
 
-        <section className="mt-16">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h2 className="font-display text-2xl font-semibold tracking-tight">{t("ph.shelf")}</h2>
-              <p className="mt-1 font-mono text-sm text-muted nums">{t("ph.linesIn", { n: inStock, total: items.length })}</p>
-            </div>
-            <label className="surface flex h-10 w-full items-center gap-2 rounded-xl px-3 sm:w-72">
-              <Search className="size-4 text-muted" aria-hidden />
-              <span className="sr-only">{t("ph.filterLabel")}</span>
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("ph.filter")} className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted" />
-            </label>
-          </div>
+        <StockLookup pharmacy={p} />
+        <Reviews pharmacyId={p.id} />
+      </div>
+    </>
+  );
+}
 
-          <div className="surface relative mt-5 overflow-x-auto rounded-card">
+/*
+ * The API has no public "everything this pharmacy has" list (GET /pharmacies/:id/stock
+ * is for its owner). What a patient can ask is GET /search: it returns, for a
+ * medicine name, one line per pharmacy. So this box searches by name, inside
+ * this pharmacy's commune, and keeps the lines that belong to this pharmacy.
+ */
+function StockLookup({ pharmacy }: { pharmacy: PublicPharmacy }) {
+  const { t } = useT();
+  const [q, setQ] = useState("");
+  const term = useDebounced(q.trim(), 350);
+  const { id, wilaya, commune } = pharmacy;
+  const load = useCallback(
+    (signal: AbortSignal) => searchMedicines({ q: term, wilaya, commune, allow_equivalents: false, limit: 100 }, signal),
+    [term, wilaya, commune],
+  );
+  const state = useApi(term.length >= 2 ? load : null);
+  const lines: SearchResultItem[] = state.status === "ready" ? state.data.results.filter((r) => r.pharmacy_id === id).sort((a, b) => a.commercial_name.localeCompare(b.commercial_name)) : [];
+
+  return (
+    <section className="mt-16">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="font-display text-2xl font-semibold tracking-tight">{t("ph.lookupTitle")}</h2>
+          <p className="mt-1 text-sm text-muted">{t("ph.lookupHelp")}</p>
+        </div>
+        <label className="surface flex h-10 w-full items-center gap-2 rounded-xl px-3 sm:w-72">
+          <Search className="size-4 text-muted" aria-hidden />
+          <span className="sr-only">{t("ph.filterLabel")}</span>
+          <input value={q} onChange={(e) => setQ(e.target.value)} maxLength={200} placeholder={t("ph.filter")} className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted" />
+        </label>
+      </div>
+
+      {term.length >= 2 && (
+        <div className="surface relative mt-5 overflow-x-auto rounded-card">
+          {state.status === "loading" ? (
+            <Skeleton variant="row" count={3} />
+          ) : state.status === "error" ? (
+            <ErrorPanel error={state.error} onRetry={state.reload} />
+          ) : lines.length === 0 ? (
+            <EmptyState icon={<Search className="size-5" />} title={t("ph.noLine", { q: term })} description={t("ph.lookupEmpty")} />
+          ) : (
             <table className="w-full min-w-[560px] text-start text-sm">
               <thead className="text-xs text-muted">
                 <tr className="border-b border-line">
@@ -140,63 +187,54 @@ export function PharmacyDetail({ id }: { id: string }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/70">
-                {lines.map(({ a, m }) => {
-                  const updated = lastUpdated(db, p.id, m.id);
-                  const reservable = maxReservable(db, p.id, m.id);
-                  return (
-                    <tr key={m.id}>
-                      <td className="px-5 py-3.5">
-                        <span className="font-medium">{medName(m)}</span> <span className="font-mono text-xs text-muted">{strengthText(m.strength)}</span>
-                        {m.chifa_reimbursable && <span className="ms-2 align-middle"><ChifaBadge /></span>}
-                      </td>
-                      <td className="px-5 py-3.5 text-muted">{dciText(m)}</td>
-                      <td className="px-5 py-3.5 font-mono nums">{fmtPriceRange(a.min_price_dzd, a.max_price_dzd) || "–"}</td>
-                      <td className="px-5 py-3.5">
-                        <div className="flex items-center gap-3">
-                          <StatusBadge status={a.stock_status} qty={a.total_available} />
-                          {updated && nowMs !== null && <span className="hidden font-mono text-[11px] text-muted md:inline">{agoText(t, minutesSince(updated, nowMs))}</span>}
-                          <span className="ms-auto">
-                            <ReserveDialog pharmacy={p} medicine={m} available={reservable} priceDzd={a.min_price_dzd} compact />
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {!lines.length && (
-                  <tr>
-                    <td colSpan={4} className="px-5 py-10 text-center text-muted">
-                      {q ? t("ph.noLine", { q }) : t("ph.empty")}
+                {lines.map((r) => (
+                  <tr key={r.medicine_id}>
+                    <td className="px-5 py-3.5">
+                      <span className="font-medium">{medName(r)}</span> <span className="font-mono text-xs text-muted">{strengthText(r.strength)}</span>
+                      {r.chifa_reimbursable && <span className="ms-2 align-middle"><ChifaBadge /></span>}
+                    </td>
+                    <td className="px-5 py-3.5 text-muted">{dciText(r)}</td>
+                    <td className="px-5 py-3.5 font-mono nums">{fmtPriceRange(r.min_price_dzd, r.max_price_dzd) || "–"}</td>
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <StatusBadge status={r.stock_status} qty={r.total_available} />
+                        <span className="ms-auto">
+                          <ReserveDialog
+                            pharmacy={pharmacy}
+                            medicine={{ id: r.medicine_id, commercial_name: r.commercial_name, strength: r.strength, is_prescription_only: r.is_prescription_only }}
+                            available={reservableOf(r)}
+                            priceDzd={r.min_price_dzd}
+                            compact
+                          />
+                        </span>
+                      </div>
                     </td>
                   </tr>
-                )}
+                ))}
               </tbody>
             </table>
-          </div>
-        </section>
-
-        <Reviews pharmacyId={p.id} />
-      </div>
-    </>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
-/* pharmacy_ratings with a comment, newest first. Ratings exist only for completed reservations. */
+/* The 20 latest reviews that have a comment (GET /pharmacies/:id/ratings); the first 5 are shown. A failure just hides the block. */
 function Reviews({ pharmacyId }: { pharmacyId: string }) {
   const { t, intl } = useT();
-  const db = useTables();
+  const load = useCallback((signal: AbortSignal) => getPharmacyRatings(pharmacyId, signal), [pharmacyId]);
+  const state = useApi(load);
   const date = new Intl.DateTimeFormat(intl, { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Algiers" });
-  const reviews = db.pharmacy_ratings
-    .filter((r) => r.pharmacy_id === pharmacyId && r.comment)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, 5);
+  if (state.status !== "ready") return null;
+  const reviews = state.data.reviews.slice(0, 5);
   if (!reviews.length) return null;
   return (
     <section className="mt-16">
       <h2 className="font-display text-2xl font-semibold tracking-tight">{t("ph.reviews")}</h2>
       <ul className="mt-5 grid gap-3 sm:grid-cols-2">
         {reviews.map((r) => (
-          <li key={r.id} className="surface rounded-card p-4 text-sm">
+          <li key={`${r.created_at}:${r.rating}:${r.comment}`} className="surface rounded-card p-4 text-sm">
             <p className="flex items-center gap-0.5" aria-label={t("rv.stars", { n: r.rating })}>
               {[1, 2, 3, 4, 5].map((n) => (
                 <Star key={n} className={`size-4 ${n <= r.rating ? "fill-amber text-amber" : "text-line"}`} aria-hidden />

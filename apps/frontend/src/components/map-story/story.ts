@@ -1,5 +1,4 @@
-import { PH } from "@/lib/db/seed";
-import { getPharmacy } from "./story-data";
+import { PH, getPharmacy } from "./story-data";
 
 /*
  * The scroll story, as data. Each beat owns a stretch of scroll (weight, in
